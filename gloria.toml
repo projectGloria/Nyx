@@ -1,6 +1,6 @@
 id           = "Nyx"
 name         = "Nyx"
-version      = "0.1.1"
+version      = "0.1.2"
 main_exe     = "Nyx.exe"
 icon         = "assets/nyx-icon.png"
 accent       = "#06b6d4"
