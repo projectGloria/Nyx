@@ -71,9 +71,9 @@ jobs:
           $ErrorActionPreference = "Stop"
           if (Test-Path stage) { Remove-Item -Recurse -Force stage }
           New-Item -ItemType Directory -Path stage | Out-Null
-          $exe = "target\release\nyx.exe"
+          $exe = "target\release\Nyx.exe"
           if (-not (Test-Path $exe)) { throw "Built binary not found: $exe" }
-          Copy-Item $exe "stage\nyx.exe"
+          Copy-Item $exe "stage\Nyx.exe"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:

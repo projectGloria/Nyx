@@ -98,3 +98,7 @@ opt-level = 3        # ...but dependencies (wgpu, cosmic-text) only need compili
 
 [build-dependencies]
 embed-resource = "3"
+
+[[bin]]
+name = "Nyx"
+path = "src/main.rs"

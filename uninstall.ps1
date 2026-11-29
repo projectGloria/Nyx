@@ -24,14 +24,14 @@ param(
 $ErrorActionPreference = 'Stop'
 
 $installDir = Join-Path $env:LOCALAPPDATA 'Programs\Nyx'
-$target     = Join-Path $installDir 'nyx.exe'
+$target     = Join-Path $installDir 'Nyx.exe'
 
 Write-Host "Removing Nyx from $installDir"
 
 # The context menu first, and through the executable while it is still there: it is the only thing
 # that knows which registry keys it wrote.
 #
-# `Start-Process -Wait`, not `& $target`: nyx.exe is GUI-subsystem, so a shell does not wait for it
+# `Start-Process -Wait`, not `& $target`: Nyx.exe is GUI-subsystem, so a shell does not wait for it
 # and $LASTEXITCODE is never set — and here the very next thing is deleting the file it is running.
 if (Test-Path $target) {
     Start-Process -FilePath $target -ArgumentList '--remove-launcher' -Wait -WindowStyle Hidden
@@ -40,7 +40,7 @@ if (Test-Path $target) {
     if ($proc.ExitCode -eq 0) { Write-Host '  Explorer context menu removed' }
     else { Write-Warning "  could not remove the Explorer context menu (exit $($proc.ExitCode))" }
 } else {
-    Write-Warning "  no nyx.exe at $target; the Explorer entry may need removing by hand"
+    Write-Warning "  no Nyx.exe at $target; the Explorer entry may need removing by hand"
 }
 
 $running = Get-Process -Name 'nyx' -ErrorAction SilentlyContinue |

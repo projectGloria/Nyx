@@ -51,7 +51,7 @@ fn embed_version_info() {
          \x20  VALUE \"FileDescription\", \"Nyx\"\n\
          \x20  VALUE \"ProductName\", \"Nyx\"\n\
          \x20  VALUE \"InternalName\", \"Nyx\"\n\
-         \x20  VALUE \"OriginalFilename\", \"nyx.exe\"\n\
+         \x20  VALUE \"OriginalFilename\", \"Nyx.exe\"\n\
          \x20  VALUE \"FileVersion\", \"{vs}\"\n\
          \x20  VALUE \"ProductVersion\", \"{vs}\"\n\
          \x20 END\n END\n BLOCK \"VarFileInfo\"\n BEGIN\n  VALUE \"Translation\", 0x409, 1200\n END\nEND\n"

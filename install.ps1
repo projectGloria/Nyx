@@ -3,7 +3,7 @@
     Install Nyx for the current user.
 
 .DESCRIPTION
-    Copies nyx.exe to %LOCALAPPDATA%\Programs\Nyx, puts a shortcut in the Start menu, optionally
+    Copies Nyx.exe to %LOCALAPPDATA%\Programs\Nyx, puts a shortcut in the Start menu, optionally
     adds "Open Nyx here" to Explorer's context menu, and optionally puts the folder on PATH.
 
     Per user, and deliberately. Nothing here needs administrator rights: %LOCALAPPDATA% and HKCU
@@ -14,7 +14,7 @@
     Neither is touched here, so reinstalling over an existing copy keeps your config.
 
 .PARAMETER Source
-    The nyx.exe to install. Defaults to target\release\nyx.exe beside this script.
+    The Nyx.exe to install. Defaults to target\release\Nyx.exe beside this script.
 
 .PARAMETER NoContextMenu
     Skip the Explorer "Open Nyx here" entry.
@@ -36,14 +36,14 @@ param(
 $ErrorActionPreference = 'Stop'
 
 $here = Split-Path -Parent $MyInvocation.MyCommand.Path
-if (-not $Source) { $Source = Join-Path $here 'target\release\nyx.exe' }
+if (-not $Source) { $Source = Join-Path $here 'target\release\Nyx.exe' }
 
 if (-not (Test-Path $Source)) {
     Write-Error "No executable at $Source. Run ``cargo build --release`` first, or pass -Source."
 }
 
 $installDir = Join-Path $env:LOCALAPPDATA 'Programs\Nyx'
-$target     = Join-Path $installDir 'nyx.exe'
+$target     = Join-Path $installDir 'Nyx.exe'
 
 Write-Host "Installing Nyx"
 Write-Host "  from $Source"
@@ -65,7 +65,7 @@ if ($running) {
 }
 
 Copy-Item -Path $Source -Destination $target -Force
-Write-Host "  copied nyx.exe"
+Write-Host "  copied Nyx.exe"
 foreach ($asset in @('icons', 'cursors', 'sounds')) {
     $assetSource = Join-Path (Split-Path -Parent $Source) $asset
     if (Test-Path -LiteralPath $assetSource) {
@@ -87,11 +87,11 @@ $link.Save()
 Write-Host "  Start menu shortcut"
 
 # --- Explorer context menu -------------------------------------------------------------------
-# Done by nyx.exe itself rather than by writing the keys here. Two implementations of the same
+# Done by Nyx.exe itself rather than by writing the keys here. Two implementations of the same
 # registry layout means one of them is quietly wrong, and the one that matters is the one the
 # settings window uses.
 #
-# `Start-Process -Wait`, not `& $target`: nyx.exe is a GUI-subsystem binary, so a shell does not
+# `Start-Process -Wait`, not `& $target`: Nyx.exe is a GUI-subsystem binary, so a shell does not
 # wait for it and $LASTEXITCODE is never set. Calling it the obvious way reports success no matter
 # what happened.
 if (-not $NoContextMenu) {
