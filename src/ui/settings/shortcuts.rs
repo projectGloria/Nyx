@@ -142,6 +142,63 @@ pub fn show(ui: &mut egui::Ui, state: &mut State, theme: &Theme) -> bool {
         .weak(),
     );
 
+    ui.add_space(16.0);
+    ui.separator();
+    ui.add_space(8.0);
+    ui.label(egui::RichText::new("Bulk shortcuts").strong());
+    ui.add_space(4.0);
+    ui.label(
+        egui::RichText::new(
+            "Pick a parent folder (for example C:\\Users\\you\\Desktop\\projectGloria) to add \
+             every subfolder as a shortcut. Existing paths are skipped, and each repo's .ico \
+             file is attached automatically when found.",
+        )
+        .small()
+        .weak(),
+    );
+    ui.add_space(6.0);
+    ui.horizontal(|ui| {
+        ui.add(
+            egui::TextEdit::singleline(&mut state.bulk_folder)
+                .desired_width(340.0)
+                .hint_text(r"C:\Users\you\Desktop\projectGloria"),
+        );
+        if ui.button("Browse…").clicked() {
+            match crate::win::assets::choose_folder("Choose a parent folder for bulk shortcuts") {
+                Ok(Some(path)) => {
+                    state.bulk_folder = path.to_string_lossy().into_owned();
+                    state.bulk_message = None;
+                }
+                Ok(None) => {}
+                Err(err) => {
+                    state.bulk_message = Some(format!("Could not open folder picker: {err}"));
+                }
+            }
+        }
+        let can_add = !state.bulk_folder.trim().is_empty();
+        if ui
+            .add_enabled(can_add, egui::Button::new("Add subfolders"))
+            .clicked()
+        {
+            let folder = std::path::PathBuf::from(state.bulk_folder.trim());
+            match add_bulk_shortcuts(&mut state.draft.shortcuts, &folder) {
+                Ok(summary) => {
+                    if summary.added > 0 {
+                        changed = true;
+                    }
+                    state.bulk_message = Some(summary.describe());
+                }
+                Err(err) => {
+                    state.bulk_message = Some(err);
+                }
+            }
+        }
+    });
+    if let Some(message) = &state.bulk_message {
+        ui.add_space(4.0);
+        ui.label(egui::RichText::new(message.as_str()).small());
+    }
+
     changed
 }
 
@@ -316,12 +373,201 @@ fn preview(ui: &mut egui::Ui, shortcut: &ShortcutConfig, theme: &Theme, cache: &
 /// `shortcut`, `shortcut2`, … — never a duplicate, because two shortcuts with the same id make
 /// `shortcut.<id>` chords and the palette ambiguous.
 fn unique_id(existing: &[ShortcutConfig]) -> String {
-    let taken = |id: &str| existing.iter().any(|s| s.id == id);
-    if !taken("shortcut") {
-        return "shortcut".into();
+    unique_id_for(existing, "shortcut")
+}
+
+fn unique_id_for(existing: &[ShortcutConfig], base: &str) -> String {
+    let taken = |candidate: &str| {
+        let sigil = format!("@{candidate}");
+        existing.iter().any(|s| {
+            s.id.eq_ignore_ascii_case(candidate)
+                || s.sigil.eq_ignore_ascii_case(&sigil)
+                || (s.sigil.trim().is_empty() && s.id.eq_ignore_ascii_case(candidate))
+        })
+    };
+    if !taken(base) {
+        return base.to_string();
     }
     (2..)
-        .map(|n| format!("shortcut{n}"))
+        .map(|n| format!("{base}{n}"))
         .find(|id| !taken(id))
-        .unwrap_or_else(|| "shortcut".into())
+        .unwrap_or_else(|| base.to_string())
+}
+
+/// Turn a subfolder name into a clean ASCII shortcut id (usable as `@<id>`).
+fn sanitize_id(name: &str) -> String {
+    let mut out = String::new();
+    let mut prev_dash = false;
+    for ch in name.chars() {
+        if ch.is_ascii_alphanumeric() {
+            out.push(ch.to_ascii_lowercase());
+            prev_dash = false;
+        } else if ch == '_' {
+            out.push('_');
+            prev_dash = false;
+        } else if !out.is_empty() && !prev_dash {
+            out.push('-');
+            prev_dash = true;
+        }
+    }
+    let trimmed = out.trim_matches('-').to_string();
+    if trimmed.is_empty() {
+        "repo".to_string()
+    } else {
+        trimmed
+    }
+}
+
+fn normalize_path_key(path: &str) -> String {
+    path.trim()
+        .replace('/', "\\")
+        .trim_end_matches('\\')
+        .to_ascii_lowercase()
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct BulkSummary {
+    added: usize,
+    skipped: usize,
+}
+
+impl BulkSummary {
+    fn describe(self) -> String {
+        match (self.added, self.skipped) {
+            (0, 0) => "No subfolders found in that folder.".to_string(),
+            (0, s) => format!("All {s} subfolders already have shortcuts."),
+            (a, 0) => format!(
+                "Added {a} {}.",
+                if a == 1 { "shortcut" } else { "shortcuts" }
+            ),
+            (a, s) => format!(
+                "Added {a} {} ({s} already existed).",
+                if a == 1 { "shortcut" } else { "shortcuts" }
+            ),
+        }
+    }
+}
+
+/// Scan `root`'s immediate subfolders and append a shortcut for each one that is not already in
+/// `shortcuts`. Hidden/dot folders are skipped; repo `.ico` files are attached automatically.
+fn add_bulk_shortcuts(
+    shortcuts: &mut Vec<ShortcutConfig>,
+    root: &std::path::Path,
+) -> Result<BulkSummary, String> {
+    if !root.is_dir() {
+        return Err(format!("Folder does not exist: {}", root.display()));
+    }
+    let entries = std::fs::read_dir(root)
+        .map_err(|err| format!("Could not read {}: {err}", root.display()))?;
+
+    let mut subdirs: Vec<(String, std::path::PathBuf)> = Vec::new();
+    for entry in entries.flatten() {
+        let Ok(ft) = entry.file_type() else {
+            continue;
+        };
+        if !ft.is_dir() {
+            continue;
+        }
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name.starts_with('.') || name.trim().is_empty() {
+            continue;
+        }
+        subdirs.push((name, entry.path()));
+    }
+    subdirs.sort_by_key(|a| a.0.to_ascii_lowercase());
+
+    let mut next_order = shortcuts.iter().map(|s| s.order).max().unwrap_or(0) + 10;
+    let mut added = 0usize;
+    let mut skipped = 0usize;
+
+    for (name, path) in subdirs {
+        let path_str = path.to_string_lossy().into_owned();
+        let key = normalize_path_key(&path_str);
+        if shortcuts
+            .iter()
+            .any(|s| normalize_path_key(&s.path) == key)
+        {
+            skipped += 1;
+            continue;
+        }
+
+        let base_id = sanitize_id(&name);
+        let id = unique_id_for(shortcuts, &base_id);
+        let icon = crate::win::repo_icon::find_in_dir(&path)
+            .map(|ico| format!("file:{}", ico.display()))
+            .unwrap_or_else(|| "builtin:folder".into());
+
+        shortcuts.push(ShortcutConfig {
+            sigil: format!("@{id}"),
+            label: name,
+            id,
+            path: path_str,
+            icon,
+            color: None,
+            order: next_order,
+        });
+        next_order += 10;
+        added += 1;
+    }
+
+    Ok(BulkSummary { added, skipped })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_dir(tag: &str) -> std::path::PathBuf {
+        let root = std::env::temp_dir().join(format!(
+            "nyx-bulk-shortcuts-{tag}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        root
+    }
+
+    #[test]
+    fn bulk_shortcuts_adds_subfolders_skips_hidden_and_attaches_repo_icons() {
+        let root = temp_dir("basic");
+        std::fs::create_dir_all(root.join(".git")).unwrap();
+        std::fs::create_dir_all(root.join("Draco/assets")).unwrap();
+        std::fs::create_dir_all(root.join("Nyx")).unwrap();
+        std::fs::write(root.join("README.md"), b"not a dir").unwrap();
+        let draco_ico = root.join("Draco").join("assets").join("Draco.ico");
+        std::fs::write(&draco_ico, b"ico").unwrap();
+
+        let mut list = Vec::new();
+        let summary = add_bulk_shortcuts(&mut list, &root).unwrap();
+        assert_eq!(summary, BulkSummary { added: 2, skipped: 0 });
+        assert_eq!(list.len(), 2);
+
+        assert_eq!(list[0].label, "Draco");
+        assert_eq!(list[0].id, "draco");
+        assert_eq!(list[0].sigil, "@draco");
+        assert_eq!(list[0].icon, format!("file:{}", draco_ico.display()));
+
+        assert_eq!(list[1].label, "Nyx");
+        assert_eq!(list[1].id, "nyx");
+        assert_eq!(list[1].sigil, "@nyx");
+        assert_eq!(list[1].icon, "builtin:folder");
+
+        // Re-running on the same folder skips all existing paths.
+        let again = add_bulk_shortcuts(&mut list, &root).unwrap();
+        assert_eq!(again, BulkSummary { added: 0, skipped: 2 });
+        assert_eq!(list.len(), 2);
+
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn sanitize_id_produces_valid_ascii_sigils() {
+        assert_eq!(sanitize_id("Draco"), "draco");
+        assert_eq!(sanitize_id("My Cool Repo!"), "my-cool-repo");
+        assert_eq!(sanitize_id("foo_bar"), "foo_bar");
+        assert_eq!(sanitize_id("..."), "repo");
+    }
 }

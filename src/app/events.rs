@@ -26,7 +26,14 @@ impl NyxApp {
                                     state.shadow.feed(Feed::Submit);
                                 }
                             }
+                            let cwd_changed = matches!(
+                                &mark,
+                                handshake::Mark::PromptEnd { cwd: Some(_) }
+                            );
                             state.integration.apply(mark);
+                            if cwd_changed {
+                                self.refresh_tab_icon_for_pane(pane);
+                            }
                             continue;
                         }
                         state.pane.title = title.clone();

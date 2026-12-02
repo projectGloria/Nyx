@@ -16,6 +16,7 @@ pub mod ipc;
 pub mod paths;
 pub mod quake;
 pub mod registry;
+pub mod repo_icon;
 pub mod shellicon;
 pub mod user_path;
 

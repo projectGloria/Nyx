@@ -401,7 +401,8 @@ impl NyxApp {
                                 .and_then(crate::theme::Rgba::parse_hex)
                                 .map(visuals::to_color32)
                                 .unwrap_or(accent);
-                            let texture = match icons::Icon::parse(&tab.icon) {
+                            let icon_spec = tab.display_icon();
+                            let texture = match icons::Icon::parse(icon_spec) {
                                 icons::Icon::File(path) => self.icon_cache.file(ui.ctx(), &path),
                                 icons::Icon::Exe(path) => self.icon_cache.exe(ui.ctx(), &path),
                                 icons::Icon::Builtin(builtin) => {
@@ -420,7 +421,7 @@ impl NyxApp {
                                     egui::Color32::WHITE,
                                 );
                             } else if !matches!(
-                                icons::Icon::parse(&tab.icon),
+                                icons::Icon::parse(icon_spec),
                                 icons::Icon::Builtin(_)
                             ) {
                                 icons::draw_builtin(

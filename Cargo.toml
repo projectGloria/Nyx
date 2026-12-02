@@ -70,6 +70,7 @@ windows-sys = { version = "0.61", features = [
     "Win32_UI_Input_KeyboardAndMouse",  # RegisterHotKey
     "Win32_UI_Controls_Dialogs",
     "Win32_UI_Shell",                   # SHGetFileInfoW, for `icon = "exe:..."`
+    "Win32_UI_Shell_Common",            # BROWSEINFOW / SHBrowseForFolderW for folder picker
     "Win32_UI_WindowsAndMessaging",
 ] }
 # The trait that turns eframe's `Frame` into an HWND, so the hotkey thread can raise the window

@@ -184,6 +184,8 @@ pub struct NyxApp {
     /// Textures for `icon = "exe:..."`, so a tab or menu entry does not ask the shell about the same
     /// executable sixty times a second.
     icon_cache: icons::Cache,
+    /// Per-CWD cache of dynamically discovered repository `.ico` files for tab icons.
+    repo_icons: crate::win::repo_icon::Cache,
 
     _config_watcher: Option<watch::ConfigWatcher>,
     pending_config: Option<(Arc<Config>, Vec<String>)>,
@@ -459,6 +461,7 @@ impl NyxApp {
             window_published: false,
             reveal: false,
             icon_cache: icons::Cache::default(),
+            repo_icons: crate::win::repo_icon::Cache::default(),
             _config_watcher: config_watcher,
             pending_config: None,
             toasts,

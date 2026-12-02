@@ -82,6 +82,8 @@ pub struct State {
     pub cursor_message: Option<String>,
     pub icon_message: Option<String>,
     pub sound_message: Option<String>,
+    pub bulk_folder: String,
+    pub bulk_message: Option<String>,
 }
 
 impl Default for State {
@@ -100,6 +102,8 @@ impl Default for State {
             cursor_message: None,
             icon_message: None,
             sound_message: None,
+            bulk_folder: String::new(),
+            bulk_message: None,
         }
     }
 }
@@ -119,6 +123,7 @@ impl State {
         self.menu_message = None;
         self.cursor_message = None;
         self.icon_message = None;
+        self.bulk_message = None;
     }
 
     pub fn close(&mut self) {

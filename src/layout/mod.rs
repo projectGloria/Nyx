@@ -26,6 +26,9 @@ pub struct Tab {
     pub pinned: Option<String>,
     pub icon: String,
     pub icon_color: Option<String>,
+    /// Dynamic `file:<path>` icon resolved from the focused pane's current repository `.ico`.
+    /// When `Some`, overrides `icon` in the tab strip; clears back to `None` when leaving a repo.
+    pub dynamic_icon: Option<String>,
     /// While set, this pane gets the whole tab area. Changes the pane's size, so it drives a
     /// real PTY resize — which is correct, and what tmux does.
     pub zoomed: Option<PaneId>,
@@ -36,12 +39,19 @@ pub struct Tab {
 impl Tab {
     pub fn new(id: TabId, pane: PaneId, title: String) -> Self {
         Self { id, root: Node::leaf(pane), focused: pane, title, pinned: None,
-            icon: "builtin:terminal".into(), icon_color: None, zoomed: None, bell: false }
+            icon: "builtin:terminal".into(), icon_color: None, dynamic_icon: None,
+            zoomed: None, bell: false }
     }
 
     /// What the tab is called: what the user asked for, or what the shell last said.
     pub fn name(&self) -> &str {
         self.pinned.as_deref().unwrap_or(&self.title)
+    }
+
+    /// Which icon spec the tab strip should draw: the current repo's `.ico` when inside one,
+    /// otherwise the tab's base icon (shell executable or shortcut icon).
+    pub fn display_icon(&self) -> &str {
+        self.dynamic_icon.as_deref().unwrap_or(&self.icon)
     }
 
     pub fn panes(&self) -> Vec<PaneId> {

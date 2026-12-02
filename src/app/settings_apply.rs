@@ -81,6 +81,7 @@ impl NyxApp {
                 .iter()
                 .map(|s| s.icon.as_str())
                 .chain(self.tabs.iter().map(|t| t.icon.as_str()))
+                .chain(self.tabs.iter().filter_map(|t| t.dynamic_icon.as_deref()))
                 .filter_map(|spec| match icons::Icon::parse(spec) {
                     icons::Icon::File(path) | icons::Icon::Exe(path) => Some(path),
                     icons::Icon::Builtin(_) => None,

@@ -138,6 +138,42 @@ pub fn choose() -> std::io::Result<Option<PathBuf>> {
     ))))
 }
 
+/// Open a native Windows folder picker dialog.
+pub fn choose_folder(title: &str) -> std::io::Result<Option<PathBuf>> {
+    use std::os::windows::ffi::OsStringExt;
+    use windows_sys::Win32::UI::Shell::{
+        ILFree, SHBrowseForFolderW, SHGetPathFromIDListW, BIF_NEWDIALOGSTYLE,
+        BIF_RETURNONLYFSDIRS, BROWSEINFOW,
+    };
+
+    let title_wide = super::wide(title);
+    let mut info: BROWSEINFOW = unsafe { std::mem::zeroed() };
+    info.hwndOwner =
+        unsafe { windows_sys::Win32::UI::Input::KeyboardAndMouse::GetActiveWindow() };
+    info.lpszTitle = title_wide.as_ptr();
+    info.ulFlags = BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE;
+
+    // SAFETY: `title_wide` stays alive for the duration of the modal dialog call.
+    let pidl = unsafe { SHBrowseForFolderW(&info) };
+    if pidl.is_null() {
+        return Ok(None);
+    }
+
+    let mut buffer = vec![0u16; 32768];
+    // SAFETY: `pidl` is valid and non-null; `buffer` is writable and zero-initialized.
+    let ok = unsafe { SHGetPathFromIDListW(pidl, buffer.as_mut_ptr()) };
+    // SAFETY: `pidl` was allocated by `SHBrowseForFolderW` and must be freed with `ILFree`.
+    unsafe { ILFree(pidl) };
+
+    if ok == 0 {
+        return Ok(None);
+    }
+    let end = buffer.iter().position(|c| *c == 0).unwrap_or(buffer.len());
+    Ok(Some(PathBuf::from(std::ffi::OsString::from_wide(
+        &buffer[..end],
+    ))))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

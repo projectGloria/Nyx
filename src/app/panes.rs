@@ -72,8 +72,23 @@ impl NyxApp {
         }
         self.tabs.push(tab);
         self.active_tab = self.tabs.len() - 1;
+        self.refresh_tab_icon_for_pane(pane);
         self.relayout = true;
         Ok(())
+    }
+    /// Update any tab focused on `pane` with the `.ico` discovered for that pane's current CWD.
+    pub(super) fn refresh_tab_icon_for_pane(&mut self, pane: PaneId) {
+        let icon = self
+            .panes
+            .get(&pane)
+            .and_then(|state| state.integration.cwd.as_deref())
+            .and_then(|cwd| self.repo_icons.icon_for(cwd))
+            .map(str::to_owned);
+        for tab in &mut self.tabs {
+            if tab.focused == pane {
+                tab.dynamic_icon = icon.clone();
+            }
+        }
     }
     pub(super) fn split_focused(&mut self, dir: SplitDir) {
         let Some(tab) = self.tabs.get(self.active_tab) else { return };
@@ -100,6 +115,7 @@ impl NyxApp {
         if let Some(state) = self.panes.get(&target) {
             state.pane.mark_dirty();
         }
+        self.refresh_tab_icon_for_pane(new_pane);
         self.relayout = true;
     }
     /// End a pane's shell and queue its renderer state for release.
@@ -166,6 +182,7 @@ impl NyxApp {
                             }
                         }
                     }
+                    self.refresh_tab_icon_for_pane(next);
                 }
             },
         }
@@ -210,6 +227,7 @@ impl NyxApp {
                 state.pane.mark_dirty();
             }
         }
+        self.refresh_tab_icon_for_pane(pane);
     }
     pub(super) fn mark_all_dirty(&self) {
         for state in self.panes.values() {
