@@ -171,12 +171,17 @@ fn main() -> eframe::Result<()> {
         create.instance_descriptor.backends = backends;
     }
 
+    let mut viewport = egui::ViewportBuilder::default()
+        .with_decorations(false)
+        .with_inner_size([window.width, window.height])
+        .with_min_inner_size([320.0, 160.0])
+        .with_title("Nyx");
+    if let Some(icon) = app_icon() {
+        viewport = viewport.with_icon(icon);
+    }
+
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_decorations(false)
-            .with_inner_size([window.width, window.height])
-            .with_min_inner_size([320.0, 160.0])
-            .with_title("Nyx"),
+        viewport,
         wgpu_options,
         ..Default::default()
     };
@@ -234,10 +239,45 @@ fn run_menu_command(install: bool) -> i32 {
     }
 }
 
+/// Decodes the official embedded `assets/Nyx.ico` for the window/taskbar icon.
+///
+/// Embedding `Nyx.ico` (~122 KB) rather than `Nyx.png` (~1.6 MB) keeps the binary compact while
+/// decoding the highest-resolution 256×256 RGBA frame for winit/eframe. The same `.ico` is also
+/// embedded as Windows resource ID 1 in `build.rs` so Explorer, Start Menu, and Task Manager pick
+/// up all 11 DPI sizes natively.
+fn app_icon() -> Option<egui::IconData> {
+    const ICON_BYTES: &[u8] = include_bytes!("../assets/Nyx.ico");
+    let image = image::load_from_memory_with_format(ICON_BYTES, image::ImageFormat::Ico)
+        .ok()?
+        .into_rgba8();
+    let (width, height) = image.dimensions();
+    Some(egui::IconData {
+        rgba: image.into_raw(),
+        width,
+        height,
+    })
+}
+
 struct Bare;
 
 impl eframe::App for Bare {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         ui.label("bare eframe + wgpu, no terminal");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn embedded_app_icon_decodes_with_visible_pixels() {
+        let icon = app_icon().expect("assets/Nyx.ico must decode into egui::IconData");
+        assert!(icon.width >= 64 && icon.height >= 64);
+        assert_eq!(icon.rgba.len(), (icon.width * icon.height * 4) as usize);
+        assert!(
+            icon.rgba.as_chunks::<4>().0.iter().any(|px| px[3] > 0),
+            "decoded app icon must have non-transparent pixels"
+        );
     }
 }

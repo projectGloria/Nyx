@@ -12,6 +12,7 @@
 
 fn main() {
     println!("cargo:rerun-if-changed=nyx.manifest");
+    println!("cargo:rerun-if-changed=assets/Nyx.ico");
     println!("cargo:rerun-if-changed=build.rs");
 
     // MSVC's linker only. A `gnu` host would fail on the flags, and cross-compiling to anything
@@ -30,13 +31,23 @@ fn main() {
     println!("cargo:rustc-link-arg-bins=/MANIFESTINPUT:{}", manifest.display());
     println!("cargo:rustc-link-arg-bins=/MANIFESTUAC:NO");
 
-    embed_version_info();
+    embed_resources();
 }
 
-/// VERSIONINFO, so Windows names the app "Nyx" (Task Manager, taskbar, "Open with") and the
-/// release check can read FileDescription. Only the version block goes through rc.exe here.
-fn embed_version_info() {
+/// Embeds the primary application icon (ID 1 / index 0) and VERSIONINFO block through rc.exe so
+/// Windows shows Nyx's icon in Explorer, Start Menu, Task Manager, and the context menu (`Nyx.exe,0`),
+/// names the app "Nyx", and lets the release check read FileDescription.
+fn embed_resources() {
     let out = std::path::PathBuf::from(std::env::var("OUT_DIR").unwrap());
+    let icon_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("assets")
+        .join("Nyx.ico");
+    assert!(
+        icon_path.exists(),
+        "missing app icon at {}",
+        icon_path.display()
+    );
+    let icon_rc = icon_path.to_string_lossy().replace('\\', "\\\\");
     let v: Vec<u16> = env!("CARGO_PKG_VERSION")
         .split(|c: char| !c.is_ascii_digit())
         .filter_map(|s| s.parse().ok())
@@ -45,7 +56,8 @@ fn embed_version_info() {
         .collect();
     let (vc, vs) = (format!("{},{},{},{}", v[0], v[1], v[2], v[3]), format!("{}.{}.{}.{}", v[0], v[1], v[2], v[3]));
     let rc = format!(
-        "1 VERSIONINFO\nFILEVERSION {vc}\nPRODUCTVERSION {vc}\nFILEOS 0x40004\nFILETYPE 0x1\n\
+        "1 ICON \"{icon_rc}\"\n\
+         1 VERSIONINFO\nFILEVERSION {vc}\nPRODUCTVERSION {vc}\nFILEOS 0x40004\nFILETYPE 0x1\n\
          BEGIN\n BLOCK \"StringFileInfo\"\n BEGIN\n  BLOCK \"040904B0\"\n  BEGIN\n\
          \x20  VALUE \"CompanyName\", \"Project Gloria\"\n\
          \x20  VALUE \"FileDescription\", \"Nyx\"\n\

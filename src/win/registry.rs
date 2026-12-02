@@ -60,8 +60,8 @@ pub fn install(label: &str, exe: &Path) -> Result<(), String> {
 fn install_at(label: &str, exe: &Path, paths: &[String]) -> Result<(), String> {
     let label = if label.trim().is_empty() { "Open Nyx here" } else { label.trim() };
     let command = command_for(exe);
-    // `,0` is the first icon resource in the executable. Nyx has no icon resource yet, so Explorer
-    // falls back to the generic application icon rather than showing nothing.
+    // `,0` is the first icon resource in the executable (embedded from `assets/Nyx.ico` by
+    // `build.rs` as icon resource ID 1).
     let icon = format!("{},0", exe.display());
 
     for path in paths {

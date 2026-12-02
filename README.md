@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="assets/nyx-icon.svg" alt="Nyx Logo" width="128" height="128" />
+<img src="assets/Nyx.png" alt="Nyx Logo" width="128" height="128" />
 
 # Nyx
 
@@ -329,7 +329,7 @@ target\release\nyx.exe
 ## 🎨 Icon &amp; Design Philosophy
 
 <p align="center">
-  <img src="assets/nyx-icon.svg" alt="Nyx Icon Close-up" width="110" height="110" />
+  <img src="assets/Nyx.png" alt="Nyx Icon Close-up" width="110" height="110" />
 </p>
 
 > *"A midnight celestial crescent embracing the swift command prompt chevron, illuminated by neon starlight against deep cosmic obsidian."*

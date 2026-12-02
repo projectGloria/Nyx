@@ -9,7 +9,29 @@ use alacritty_terminal::{grid::Dimensions, index::{Column, Line, Point},
 use super::proxy::EventProxy;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Kind { Input, Output }
+pub enum Kind {
+    Input,
+    Output,
+    /// Fenced backtick code block (```` ``` ... ``` ````). `Block::start..=end` cover the fence
+    /// rows for highlighting; `content_start..=content_end` are the inner code rows to copy.
+    CodeBlock {
+        content_start: Line,
+        content_end: Line,
+        indent: usize,
+    },
+    /// Inline backtick code span (`` `code` ``). `Block::start..=end` cover the span including
+    /// backticks; `content_start..=content_end` are the inner code cells to copy.
+    InlineCode {
+        content_start: Point,
+        content_end: Point,
+    },
+}
+
+impl Kind {
+    pub fn is_code(self) -> bool {
+        matches!(self, Self::CodeBlock { .. } | Self::InlineCode { .. })
+    }
+}
 
 /// How many distinct prompt signatures to remember.
 ///
@@ -31,11 +53,21 @@ pub struct Block {
     pub end: Point,
 }
 
+#[derive(Clone, Copy)]
+struct CacheEntry {
+    cursor: Point,
+    history: usize,
+    columns: usize,
+    line: i32,
+    col: Option<usize>,
+    block: Block,
+}
+
 #[derive(Default)]
 pub struct Blocks {
     prompts: Vec<Vec<char>>,
     pub pending_prompt: bool,
-    cached: std::cell::RefCell<Option<(Point, usize, usize, Block)>>,
+    cached: std::cell::RefCell<Option<CacheEntry>>,
 }
 
 impl Blocks {
@@ -85,18 +117,202 @@ impl Blocks {
         (0..term.columns()).all(|col| term.grid()[Line(line)][Column(col)].c == ' ')
     }
 
+    fn logical_line_text(term: &Term<EventProxy>, start: i32, end: i32) -> String {
+        let cols = term.columns();
+        let mut out = String::new();
+        for row_idx in start..=end {
+            let row = &term.grid()[Line(row_idx)];
+            for col in 0..cols {
+                let cell = &row[Column(col)];
+                if cell.flags.intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER) {
+                    continue;
+                }
+                out.push(cell.c);
+            }
+        }
+        let trimmed_len = out.trim_end_matches(' ').len();
+        out.truncate(trimmed_len);
+        out
+    }
+
+    fn parse_fence(text: &str) -> Option<(usize, usize, &str)> {
+        let indent = text.bytes().take_while(|&b| b == b' ').count();
+        let rest = &text[indent..];
+        let ticks = rest.bytes().take_while(|&b| b == b'`').count();
+        if ticks < 3 {
+            return None;
+        }
+        let info = rest[ticks..].trim();
+        Some((indent, ticks, info))
+    }
+
+    fn fenced_code_at(
+        &self,
+        term: &Term<EventProxy>,
+        scan_start: i32,
+        scan_end: i32,
+        line: i32,
+    ) -> Option<Block> {
+        let cols = term.columns();
+        let mut open: Option<(i32, i32, usize, usize)> = None;
+        let mut row = scan_start;
+        while row <= scan_end {
+            if self.prompt_columns(term, row).is_some() {
+                open = None;
+                row += 1;
+                continue;
+            }
+            let log_start = row;
+            while row < scan_end && Self::wrapped(term, row) {
+                row += 1;
+            }
+            let log_end = row;
+            let text = Self::logical_line_text(term, log_start, log_end);
+            if let Some((open_start, open_end, open_ticks, open_indent)) = open {
+                if let Some((_, ticks, info)) = Self::parse_fence(&text) {
+                    if ticks >= open_ticks && info.is_empty() {
+                        if line >= open_start && line <= log_end {
+                            let content_start = open_end + 1;
+                            let content_end = log_start - 1;
+                            if content_start <= content_end
+                                && (content_start..=content_end).any(|r| !Self::blank(term, r))
+                            {
+                                return Some(Block {
+                                    kind: Kind::CodeBlock {
+                                        content_start: Line(content_start),
+                                        content_end: Line(content_end),
+                                        indent: open_indent,
+                                    },
+                                    start: Point::new(Line(open_start), Column(0)),
+                                    end: Point::new(Line(log_end), Column(cols - 1)),
+                                });
+                            }
+                        }
+                        open = None;
+                    }
+                }
+            } else if let Some((indent, ticks, info)) = Self::parse_fence(&text) {
+                if !info.contains('`') {
+                    open = Some((log_start, log_end, ticks, indent));
+                }
+            }
+            row += 1;
+        }
+        None
+    }
+
+    fn inline_code_at(
+        term: &Term<EventProxy>,
+        scan_start: i32,
+        scan_end: i32,
+        point: Point,
+    ) -> Option<Block> {
+        let line = point.line.0;
+        let mut log_start = line;
+        while log_start > scan_start && Self::wrapped(term, log_start - 1) {
+            log_start -= 1;
+        }
+        let mut log_end = line;
+        while log_end < scan_end && Self::wrapped(term, log_end) {
+            log_end += 1;
+        }
+        let cols = term.columns();
+        let mut cells: Vec<(char, Point)> = Vec::new();
+        for row_idx in log_start..=log_end {
+            let row = &term.grid()[Line(row_idx)];
+            for col in 0..cols {
+                let cell = &row[Column(col)];
+                if cell.flags.intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER) {
+                    continue;
+                }
+                cells.push((cell.c, Point::new(Line(row_idx), Column(col))));
+            }
+        }
+        while cells.last().is_some_and(|(c, _)| *c == ' ') {
+            cells.pop();
+        }
+        let mut i = 0;
+        while i < cells.len() {
+            if cells[i].0 != '`' {
+                i += 1;
+                continue;
+            }
+            let open_start = i;
+            while i < cells.len() && cells[i].0 == '`' {
+                i += 1;
+            }
+            let tick_len = i - open_start;
+            let mut j = i;
+            let mut matched = None;
+            while j < cells.len() {
+                if cells[j].0 == '`' {
+                    let close_start = j;
+                    while j < cells.len() && cells[j].0 == '`' {
+                        j += 1;
+                    }
+                    if j - close_start == tick_len {
+                        matched = Some((close_start, j - 1));
+                        break;
+                    }
+                } else {
+                    j += 1;
+                }
+            }
+            if let Some((close_start, close_end)) = matched {
+                if close_start > i && cells[i..close_start].iter().any(|(c, _)| *c != ' ') {
+                    let visual_start = cells[open_start].1;
+                    let visual_end = cells[close_end].1;
+                    if point >= visual_start && point <= visual_end {
+                        return Some(Block {
+                            kind: Kind::InlineCode {
+                                content_start: cells[i].1,
+                                content_end: cells[close_start - 1].1,
+                            },
+                            start: visual_start,
+                            end: visual_end,
+                        });
+                    }
+                }
+                i = close_end + 1;
+            }
+        }
+        None
+    }
+
+    #[cfg(test)]
     pub fn at(&self, term: &Term<EventProxy>, line: i32) -> Option<Block> {
+        self.at_cell(term, line, None)
+    }
+
+    pub fn at_point(&self, term: &Term<EventProxy>, point: Point) -> Option<Block> {
+        self.at_cell(term, point.line.0, Some(point.column.0))
+    }
+
+    fn at_cell(&self, term: &Term<EventProxy>, line: i32, col: Option<usize>) -> Option<Block> {
         if term.mode().intersects(TermMode::ALT_SCREEN | TermMode::MOUSE_MODE) || term.columns() == 0 { return None; }
         let first = -(term.history_size() as i32);
         let cursor = term.grid().cursor.point;
         let last = if cursor.column.0 == 0 { cursor.line.0 - 1 } else { cursor.line.0 };
         if line < first || line > last { return None; }
-        if let Some((point, history, columns, block)) = *self.cached.borrow() {
-            if point == cursor && history == term.history_size() && columns == term.columns()
-                && line >= block.start.line.0 && line <= block.end.line.0 { return Some(block); }
+        if let Some(entry) = *self.cached.borrow() {
+            if entry.cursor == cursor
+                && entry.history == term.history_size()
+                && entry.columns == term.columns()
+                && entry.line == line
+                && entry.col == col
+            {
+                return Some(entry.block);
+            }
         }
         let cache = |block: Block| {
-            *self.cached.borrow_mut() = Some((cursor, term.history_size(), term.columns(), block));
+            *self.cached.borrow_mut() = Some(CacheEntry {
+                cursor,
+                history: term.history_size(),
+                columns: term.columns(),
+                line,
+                col,
+                block,
+            });
             Some(block)
         };
         let lower = first.max(line.saturating_sub(MAX_SCAN_DISTANCE));
@@ -117,9 +333,27 @@ impl Blocks {
             let next_prompt = ((input_end + 1)..=upper).find(|&row| self.prompt_columns(term, row).is_some());
             if next_prompt.is_none() && upper < last { return None; }
             let end = next_prompt.map(|row| row - 1).unwrap_or(last);
-            return if line <= end { cache(Block { kind: Kind::Output,
-                start: Point::new(Line(input_end + 1), Column(0)),
-                end: Point::new(Line(end), Column(term.columns() - 1)) }) } else { None };
+            if line <= end {
+                let out_start = input_end + 1;
+                if let Some(code) = self.fenced_code_at(term, out_start, end, line) {
+                    return cache(code);
+                }
+                if let Some(col) = col {
+                    let point = Point::new(Line(line), Column(col.min(term.columns() - 1)));
+                    if let Some(inline) = Self::inline_code_at(term, out_start, end, point) {
+                        return cache(inline);
+                    }
+                }
+                return cache(Block { kind: Kind::Output,
+                    start: Point::new(Line(out_start), Column(0)),
+                    end: Point::new(Line(end), Column(term.columns() - 1)) });
+            }
+            return None;
+        }
+        // Unintegrated output: check fenced code blocks first so blank lines inside a fenced
+        // block do not split it into separate paragraphs.
+        if let Some(code) = self.fenced_code_at(term, lower, upper, line) {
+            return cache(code);
         }
         // Startup messages and unintegrated output are still copyable as paragraphs.
         if Self::blank(term, line) { return None; }
@@ -129,12 +363,67 @@ impl Blocks {
         while end < upper && !Self::blank(term, end + 1) && self.prompt_columns(term, end + 1).is_none() { end += 1; }
         if (start > first && !Self::blank(term, start - 1))
             || (end < last && !Self::blank(term, end + 1) && self.prompt_columns(term, end + 1).is_none()) { return None; }
+        if let Some(col) = col {
+            let point = Point::new(Line(line), Column(col.min(term.columns() - 1)));
+            if let Some(inline) = Self::inline_code_at(term, start, end, point) {
+                return cache(inline);
+            }
+        }
         cache(Block { kind: Kind::Output, start: Point::new(Line(start), Column(0)),
             end: Point::new(Line(end), Column(term.columns() - 1)) })
     }
 
     pub fn text(term: &Term<EventProxy>, block: Block) -> String {
-        term.bounds_to_string(block.start, block.end).trim_end_matches(['\r', '\n']).to_owned()
+        match block.kind {
+            Kind::Input | Kind::Output => {
+                term.bounds_to_string(block.start, block.end)
+                    .trim_end_matches(['\r', '\n'])
+                    .to_owned()
+            }
+            Kind::CodeBlock { content_start, content_end, indent } => {
+                let cols = term.columns();
+                if cols == 0 {
+                    return String::new();
+                }
+                let raw = term
+                    .bounds_to_string(
+                        Point::new(content_start, Column(0)),
+                        Point::new(content_end, Column(cols - 1)),
+                    )
+                    .trim_end_matches(['\r', '\n'])
+                    .to_owned();
+                if indent > 0
+                    && raw
+                        .lines()
+                        .filter(|l| !l.trim().is_empty())
+                        .all(|l| l.bytes().take(indent).all(|b| b == b' ') && l.len() >= indent)
+                {
+                    raw.lines()
+                        .map(|l| if l.len() >= indent { &l[indent..] } else { "" })
+                        .collect::<Vec<_>>()
+                        .join("\n")
+                } else {
+                    raw
+                }
+            }
+            Kind::InlineCode { content_start, content_end } => {
+                let raw = term
+                    .bounds_to_string(content_start, content_end)
+                    .trim_end_matches(['\r', '\n'])
+                    .to_owned();
+                // CommonMark rule: strip one leading and one trailing space if both are present
+                // and the span is not all spaces (e.g. `` `foo` `` -> `foo`).
+                if raw.len() >= 2
+                    && raw.starts_with(' ')
+                    && raw.ends_with(' ')
+                    && raw.bytes().any(|b| b != b' ')
+                {
+                    raw[1..raw.len() - 1].to_owned()
+                } else {
+                    raw
+                }
+            }
+        }
     }
 }
 
@@ -264,5 +553,91 @@ mod tests {
         assert!(Blocks::new().at(&term, 0).is_none());
         feed(&mut term, "\x1b[?1049l\x1b[?1000h");
         assert!(Blocks::new().at(&term, 0).is_none());
+    }
+
+    #[test]
+    fn fenced_backtick_code_block_copies_inner_code_without_fences() {
+        let mut term = headless_term(GridSize::new(40, 12));
+        let mut blocks = Blocks::new();
+        feed(&mut term, "$ ");
+        blocks.observe_prompt(&term, false);
+        feed(
+            &mut term,
+            "explain\r\nHere is an example:\r\n```rust\r\nfn main() {\r\n    println!(\"hi\");\r\n}\r\n```\r\nDone.\r\n$ ",
+        );
+        // Line 1 is prose before the fence -> normal Output block.
+        assert_eq!(blocks.at(&term, 1).unwrap().kind, Kind::Output);
+        // Lines 2..=6 are the fenced code block (opening fence, 3 code lines, closing fence).
+        for row in 2..=6 {
+            let block = blocks.at(&term, row).unwrap();
+            assert!(matches!(block.kind, Kind::CodeBlock { .. }), "row {row} should be CodeBlock");
+            assert_eq!(block.start.line.0, 2);
+            assert_eq!(block.end.line.0, 6);
+            assert_eq!(Blocks::text(&term, block), "fn main() {\n    println!(\"hi\");\n}");
+        }
+        // Line 7 is prose after the fence -> normal Output block.
+        assert_eq!(blocks.at(&term, 7).unwrap().kind, Kind::Output);
+    }
+
+    #[test]
+    fn indented_fenced_code_block_strips_shared_fence_indent_and_preserves_blank_lines() {
+        let mut term = headless_term(GridSize::new(40, 12));
+        let blocks = Blocks::new();
+        feed(
+            &mut term,
+            "  ```py\r\n  x = 1\r\n\r\n  y = 2\r\n  ```\r\n",
+        );
+        let block = blocks.at(&term, 2).unwrap();
+        assert!(matches!(block.kind, Kind::CodeBlock { .. }));
+        assert_eq!(Blocks::text(&term, block), "x = 1\n\ny = 2");
+    }
+
+    #[test]
+    fn four_backtick_fence_wraps_inner_triple_backticks() {
+        let mut term = headless_term(GridSize::new(40, 10));
+        let blocks = Blocks::new();
+        feed(
+            &mut term,
+            "````md\r\n```sh\r\necho hi\r\n```\r\n````\r\n",
+        );
+        let block = blocks.at(&term, 2).unwrap();
+        assert!(matches!(block.kind, Kind::CodeBlock { .. }));
+        assert_eq!(Blocks::text(&term, block), "```sh\necho hi\n```");
+    }
+
+    #[test]
+    fn unclosed_fence_falls_back_to_normal_output() {
+        let mut term = headless_term(GridSize::new(40, 8));
+        let blocks = Blocks::new();
+        feed(&mut term, "```rust\r\nlet x = 1;\r\n");
+        let block = blocks.at(&term, 1).unwrap();
+        assert_eq!(block.kind, Kind::Output);
+    }
+
+    #[test]
+    fn inline_backtick_code_span_copies_without_backticks_and_respects_columns() {
+        let mut term = headless_term(GridSize::new(60, 6));
+        let mut blocks = Blocks::new();
+        feed(&mut term, "$ ");
+        blocks.observe_prompt(&term, false);
+        feed(&mut term, "help\r\nRun `cargo test` or `` echo `hi` `` now\r\n$ ");
+        // Hovering "Run" (col 1) -> normal Output block.
+        assert_eq!(
+            blocks.at_point(&term, Point::new(Line(1), Column(1))).unwrap().kind,
+            Kind::Output
+        );
+        // Hovering inside `cargo test` (cols 4..=15) -> InlineCode.
+        let first = blocks.at_point(&term, Point::new(Line(1), Column(8))).unwrap();
+        assert!(matches!(first.kind, Kind::InlineCode { .. }));
+        assert_eq!(Blocks::text(&term, first), "cargo test");
+        // Hovering "or" (col 17) -> normal Output block.
+        assert_eq!(
+            blocks.at_point(&term, Point::new(Line(1), Column(17))).unwrap().kind,
+            Kind::Output
+        );
+        // Hovering inside `` echo `hi` `` (cols 20..=34) -> InlineCode with CommonMark space trim.
+        let second = blocks.at_point(&term, Point::new(Line(1), Column(25))).unwrap();
+        assert!(matches!(second.kind, Kind::InlineCode { .. }));
+        assert_eq!(Blocks::text(&term, second), "echo `hi`");
     }
 }

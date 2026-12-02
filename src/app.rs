@@ -159,6 +159,7 @@ pub struct NyxApp {
 
     clipboard: Option<arboard::Clipboard>,
     copied_at: Option<Instant>,
+    inline_code_hover: Option<copy_blocks::InlineHover>,
     mouse: MouseState,
     /// How many lines one wheel notch scrolls, from the system setting rather than a guess.
     wheel: WheelStep,
@@ -429,6 +430,7 @@ impl NyxApp {
             repaint,
             clipboard,
             copied_at: None,
+            inline_code_hover: None,
             mouse: MouseState::default(),
             wheel: crate::win::wheel_lines(),
             bell_until: None,
@@ -1103,7 +1105,7 @@ impl eframe::App for NyxApp {
         let copy_hover = self.copy_block_hover(ui);
         let copy_buttons = copy_hover
             .as_ref()
-            .map(|hover| crate::ui::copyblock::buttons(hover.rect))
+            .map(|hover| hover.buttons.clone())
             .unwrap_or_default();
         if !popup_owned_pointer {
             // Everything drawn over the grid has to be subtracted from the grid's own pointer
