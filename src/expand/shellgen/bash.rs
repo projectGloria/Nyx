@@ -44,6 +44,20 @@ __nyx_lookup() {
     return 1
 }
 
+__nyx_load_snippets() {
+    __nyx_snip_keys=()
+    __nyx_snip_conds=()
+    __nyx_snip_vals=()
+    [ -r "$1" ] || return
+    local key cond value
+    while IFS=$'\t' read -r key cond value; do
+        [ -z "$key" ] && continue
+        __nyx_snip_keys+=("${key,,}")
+        __nyx_snip_conds+=("$cond")
+        __nyx_snip_vals+=("$value")
+    done < "$1"
+}
+
 # The aliases this script defined last time it loaded the table.
 __nyx_defined=()
 
@@ -54,6 +68,7 @@ __nyx_reload() {
     __nyx_load "$NYX_ALIASES"
     __nyx_alias_keys=("${__nyx_keys[@]}")
     __nyx_alias_vals=("${__nyx_vals[@]}")
+    __nyx_load_snippets "$NYX_SNIPPETS"
 
     local name i still
 
@@ -105,21 +120,71 @@ __nyx_encode() {
     done
 }
 
+__nyx_norm_cmd() {
+    local w="$1"
+    while [[ "$w" == \"* || "$w" == \'* ]]; do w="${w:1}"; done
+    while [[ "$w" == *\" || "$w" == *\' ]]; do w="${w%?}"; done
+    w="${w##*[/\\]}"
+    w="${w,,}"
+    case "$w" in
+        *.exe) w="${w%.exe}" ;;
+        *.cmd) w="${w%.cmd}" ;;
+        *.bat) w="${w%.bat}" ;;
+        *.ps1) w="${w%.ps1}" ;;
+    esac
+    __nyx_norm="$w"
+}
+
+__nyx_find_snippet() {
+    local needle="${1,,}" prefix="$2"
+    local seg="${prefix##*[;|&]}"
+    local -a words=()
+    local had_noglob=0
+    case $- in *f*) had_noglob=1 ;; esac
+    set -f
+    # shellcheck disable=SC2206
+    words=($seg)
+    [ "$had_noglob" -eq 0 ] && set +f
+    local cmd='' prev=''
+    if [ "${#words[@]}" -gt 0 ]; then
+        __nyx_norm_cmd "${words[0]}"
+        cmd="$__nyx_norm"
+        __nyx_norm_cmd "${words[${#words[@]}-1]}"
+        prev="$__nyx_norm"
+    fi
+    local i c
+    for i in "${!__nyx_snip_keys[@]}"; do
+        if [ "${__nyx_snip_keys[$i]}" = "$needle" ]; then
+            c="${__nyx_snip_conds[$i]}"
+            if [ "$c" = "*" ] || { [ -n "$cmd" ] && [ "$c" = "$cmd" ]; } || { [ -n "$prev" ] && [ "$c" = "$prev" ]; }; then
+                __nyx_found="${__nyx_snip_vals[$i]}"
+                return 0
+            fi
+        fi
+    done
+    return 1
+}
+
 __nyx_expand_space() {
     local line="$READLINE_LINE" point="$READLINE_POINT"
     local head="${line:0:$point}"
     local word="${head##* }"
     if [ -n "$word" ]; then
-        local i
+        local prefix="${head:0:$((point - ${#word}))}"
+        local matched=0 i
         for i in "${!__nyx_shortcut_keys[@]}"; do
             if [ "${__nyx_shortcut_keys[$i],,}" = "${word,,}" ]; then
                 local value="${__nyx_shortcut_vals[$i]}"
-                local prefix="${head:0:$((point - ${#word}))}"
                 READLINE_LINE="${prefix}${value}${line:$point}"
                 READLINE_POINT=$((point - ${#word} + ${#value}))
+                matched=1
                 break
             fi
         done
+        if [ "$matched" -eq 0 ] && __nyx_find_snippet "$word" "$prefix"; then
+            READLINE_LINE="${prefix}${__nyx_found}${line:$point}"
+            READLINE_POINT=$((point - ${#word} + ${#__nyx_found}))
+        fi
     fi
     READLINE_LINE="${READLINE_LINE:0:$READLINE_POINT} ${READLINE_LINE:$READLINE_POINT}"
     READLINE_POINT=$((READLINE_POINT + 1))
@@ -175,6 +240,7 @@ mod tests {
             path: TARGET.into(),
             icon: String::new(),
             color: None,
+            group: None,
             order: 0,
         }];
         let mut aliases = AliasMap::new();

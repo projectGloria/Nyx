@@ -22,7 +22,7 @@ use std::collections::BTreeMap;
 
 use toml_edit::{value, Array, ArrayOfTables, DocumentMut, Item, Table, Value};
 
-use crate::config::schema::{Config, ProfileConfig, ShortcutConfig};
+use crate::config::schema::{Config, ProfileConfig, ShortcutConfig, SnippetConditionConfig, SnippetConfig};
 use crate::util::write_atomic;
 
 /// Save the config to `%APPDATA%\Nyx\config.toml`.
@@ -336,6 +336,7 @@ fn apply(root: &mut Table, config: &Config) {
 
     shortcuts(root, &config.shortcuts);
     profiles(root, &config.profiles);
+    snippets(root, &config.snippets);
 }
 
 fn root_has(root: &Table, table: &str, key: &str) -> bool {
@@ -363,6 +364,7 @@ fn shortcuts(root: &mut Table, list: &[ShortcutConfig]) {
         set_str(t, "path", &s.path, &d.path);
         set_str(t, "icon", &s.icon, &d.icon);
         set_opt_str(t, "color", s.color.as_deref());
+        set_opt_str(t, "group", s.group.as_deref().and_then(non_empty));
         set_int(t, "order", s.order as i64, d.order as i64);
     }
     truncate(aot, list.len());
@@ -390,6 +392,38 @@ fn profiles(root: &mut Table, list: &[ProfileConfig]) {
         set_opt_str(t, "cwd", non_empty(&p.cwd));
         set_str(t, "integration", &p.integration, &d.integration);
         set_bool(t, "enabled", p.enabled, d.enabled);
+    }
+    truncate(aot, list.len());
+}
+
+fn snippets(root: &mut Table, list: &[SnippetConfig]) {
+    if list.is_empty() && !root.contains_key("snippet") {
+        return;
+    }
+    let d = SnippetConfig::default();
+    let dc = SnippetConditionConfig::default();
+    let aot = ensure_aot(root, "snippet");
+    for (i, s) in list.iter().enumerate() {
+        if aot.len() <= i {
+            aot.push(Table::new());
+        }
+        let Some(t) = aot.get_mut(i) else { continue };
+        set_str(t, "trigger", &s.trigger, &d.trigger);
+        set_str(t, "expansion", &s.expansion, &d.expansion);
+        if s.conditions.is_empty() {
+            t.remove("when");
+        } else {
+            let when = ensure_aot(t, "when");
+            for (j, c) in s.conditions.iter().enumerate() {
+                if when.len() <= j {
+                    when.push(Table::new());
+                }
+                let Some(ct) = when.get_mut(j) else { continue };
+                set_str(ct, "command", &c.command, &dc.command);
+                set_str(ct, "expansion", &c.expansion, &dc.expansion);
+            }
+            truncate(when, s.conditions.len());
+        }
     }
     truncate(aot, list.len());
 }
@@ -920,5 +954,36 @@ mod tests {
             reloaded.leader.chords.get("s").map(String::as_str),
             Some("pane.split_right")
         );
+    }
+
+    #[test]
+    fn snippets_and_conditions_round_trip_through_toml_merge() {
+        use crate::config::schema::{SnippetConditionConfig, SnippetConfig};
+
+        let mut config = load::parse(load::DEFAULT_CONFIG).expect_parsed();
+        config.snippets.push(SnippetConfig {
+            trigger: "--bypass".into(),
+            expansion: "--dangerously-skip-permissions".into(),
+            conditions: vec![
+                SnippetConditionConfig {
+                    command: "codex".into(),
+                    expansion: "--yolo".into(),
+                },
+                SnippetConditionConfig {
+                    command: "agy, claude".into(),
+                    expansion: "--dangerously-skip-permissions".into(),
+                },
+            ],
+        });
+
+        let reloaded = round_trip(&config);
+        assert_eq!(reloaded.snippets, config.snippets);
+
+        // Removing conditions clears `when` cleanly.
+        let mut updated = reloaded.clone();
+        updated.snippets[0].conditions.clear();
+        let after_clear = round_trip(&updated);
+        assert!(after_clear.snippets[0].conditions.is_empty());
+        assert_eq!(after_clear.snippets[0].trigger, "--bypass");
     }
 }

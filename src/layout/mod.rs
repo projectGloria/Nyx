@@ -26,9 +26,14 @@ pub struct Tab {
     pub pinned: Option<String>,
     pub icon: String,
     pub icon_color: Option<String>,
-    /// Dynamic `file:<path>` icon resolved from the focused pane's current repository `.ico`.
-    /// When `Some`, overrides `icon` in the tab strip; clears back to `None` when leaving a repo.
+    /// Dynamic `file:<path>` icon resolved from the focused pane's current repository `.ico` or
+    /// matching folder shortcut. When `Some`, overrides `icon` in the tab strip; clears back to
+    /// `None` when leaving a repo or shortcut folder.
     pub dynamic_icon: Option<String>,
+    /// Dynamic title resolved from the focused pane's current folder shortcut or repository.
+    /// When `Some`, overrides `pinned` and `title` in the tab strip; clears back to `None` when
+    /// leaving the folder.
+    pub dynamic_title: Option<String>,
     /// While set, this pane gets the whole tab area. Changes the pane's size, so it drives a
     /// real PTY resize — which is correct, and what tmux does.
     pub zoomed: Option<PaneId>,
@@ -40,12 +45,16 @@ impl Tab {
     pub fn new(id: TabId, pane: PaneId, title: String) -> Self {
         Self { id, root: Node::leaf(pane), focused: pane, title, pinned: None,
             icon: "builtin:terminal".into(), icon_color: None, dynamic_icon: None,
-            zoomed: None, bell: false }
+            dynamic_title: None, zoomed: None, bell: false }
     }
 
-    /// What the tab is called: what the user asked for, or what the shell last said.
+    /// What the tab is called: the active shortcut/repo name when inside one, otherwise what the
+    /// user asked for, or what the shell last said.
     pub fn name(&self) -> &str {
-        self.pinned.as_deref().unwrap_or(&self.title)
+        self.dynamic_title
+            .as_deref()
+            .or(self.pinned.as_deref())
+            .unwrap_or(&self.title)
     }
 
     /// Which icon spec the tab strip should draw: the current repo's `.ico` when inside one,
@@ -254,5 +263,20 @@ mod tests {
         assert_eq!(active_after_removing(0, 0, 2), 0);
         // The last tab of all.
         assert_eq!(active_after_removing(0, 0, 0), 0);
+    }
+
+    #[test]
+    fn dynamic_title_overrides_pinned_and_shell_title_and_reverts_when_cleared() {
+        let mut tab = Tab::new(1, 10, "PowerShell".into());
+        assert_eq!(tab.name(), "PowerShell");
+
+        tab.pinned = Some("Pinned".into());
+        assert_eq!(tab.name(), "Pinned");
+
+        tab.dynamic_title = Some("Draco".into());
+        assert_eq!(tab.name(), "Draco");
+
+        tab.dynamic_title = None;
+        assert_eq!(tab.name(), "Pinned");
     }
 }

@@ -28,6 +28,9 @@ pub struct Config {
     pub profiles: Vec<ProfileConfig>,
     #[serde(rename = "alias")]
     pub aliases: AliasMap,
+    /// `[[snippet]]` entries, in file order.
+    #[serde(rename = "snippet")]
+    pub snippets: Vec<SnippetConfig>,
 }
 
 /// A shell to offer in the palette and the `+` menu.
@@ -73,6 +76,29 @@ impl Default for ProfileConfig {
 /// stable, which matters because the settings GUI in Phase 7 writes this back.
 pub type AliasMap = std::collections::BTreeMap<String, String>;
 
+/// A reusable token expanded anywhere on a command line, optionally conditioned on the command.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(default)]
+pub struct SnippetConfig {
+    /// Token typed on the command line (e.g. `--bypass`). Must be one ASCII word.
+    pub trigger: String,
+    /// Default expansion when no `when` condition matches. May be empty if only conditional
+    /// rules should expand.
+    pub expansion: String,
+    /// Conditional overrides checked in order before falling back to `expansion`.
+    #[serde(rename = "when")]
+    pub conditions: Vec<SnippetConditionConfig>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(default)]
+pub struct SnippetConditionConfig {
+    /// Command name (or comma-separated list, e.g. `agy, claude`) that selects this expansion.
+    pub command: String,
+    /// Expansion to insert when `command` matches the active command or preceding token.
+    pub expansion: String,
+}
+
 /// tmux-style leader chords. One reserved chord instead of a dozen bindings.
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(default)]
@@ -107,6 +133,8 @@ pub struct ShortcutConfig {
     /// `builtin:<name>`, or `file:<absolute path to .png/.bmp>`.
     pub icon: String,
     pub color: Option<String>,
+    /// Parent folder name when added via Bulk shortcuts; `None` for manual shortcuts.
+    pub group: Option<String>,
     pub order: i32,
 }
 

@@ -16,59 +16,106 @@ pub fn show(ui: &mut egui::Ui, state: &mut State, theme: &Theme) -> bool {
     let mut swap: Option<(usize, usize)> = None;
     let count = state.draft.shortcuts.len();
 
-    // Split before the loop: the list is being iterated mutably, so the icon cache cannot be
-    // reached through `state` from inside it.
+    // Partition indices into root-folder groups (preserving first-seen order) and manual shortcuts.
+    let mut groups: Vec<(String, Vec<usize>)> = Vec::new();
+    let mut manual: Vec<usize> = Vec::new();
+    for (i, shortcut) in state.draft.shortcuts.iter().enumerate() {
+        if let Some(group) = shortcut
+            .group
+            .as_deref()
+            .map(str::trim)
+            .filter(|g| !g.is_empty())
+        {
+            if let Some((_, list)) = groups
+                .iter_mut()
+                .find(|(name, _)| name.eq_ignore_ascii_case(group))
+            {
+                list.push(i);
+            } else {
+                groups.push((group.to_string(), vec![i]));
+            }
+        } else {
+            manual.push(i);
+        }
+    }
+
+    // Split before rendering entries: `draft.shortcuts` is mutated by index while `icons_cache`
+    // and `icon_message` are borrowed alongside it.
     let State {
         draft,
         icons: icons_cache,
         icon_message,
         ..
     } = state;
-    for (i, shortcut) in draft.shortcuts.iter_mut().enumerate() {
-        let title = if shortcut.label.trim().is_empty() {
-            shortcut.id.clone()
-        } else {
-            shortcut.label.clone()
-        };
 
-        let response = egui::CollapsingHeader::new(if title.trim().is_empty() {
-            format!("shortcut {}", i + 1)
-        } else {
-            title
-        })
-        .id_salt(("nyx.settings.shortcut", i))
-        .default_open(count <= 3)
-        .show(ui, |ui| {
-            ui.horizontal(|ui| {
-                preview(ui, shortcut, theme, icons_cache);
-                ui.vertical(|ui| {
-                    changed |= fields(ui, i, shortcut, theme, icon_message);
-                });
-            });
-
-            ui.horizontal(|ui| {
-                // Words rather than arrow glyphs: egui's default proportional face has no
-                // U+2191/U+2193 and draws them as tofu boxes.
-                if ui
-                    .add_enabled(i > 0, egui::Button::new("Move up"))
-                    .clicked()
-                {
-                    swap = Some((i, i - 1));
-                }
-                if ui
-                    .add_enabled(i + 1 < count, egui::Button::new("Move down"))
-                    .clicked()
-                {
-                    swap = Some((i, i + 1));
-                }
-                if ui.button("Remove").clicked() {
-                    remove = Some(i);
+    ui.label(egui::RichText::new("Sub-folders").strong());
+    ui.add_space(4.0);
+    if groups.is_empty() {
+        ui.label(
+            egui::RichText::new(
+                "No subfolder groups yet — use Bulk shortcuts below to add a folder's subfolders.",
+            )
+            .small()
+            .weak(),
+        );
+    } else {
+        for (root_name, indices) in &groups {
+            egui::CollapsingHeader::new(
+                egui::RichText::new(format!("{root_name} ({})", indices.len())).strong(),
+            )
+            .id_salt(("nyx.settings.shortcut.group", root_name))
+            .default_open(groups.len() <= 2)
+            .show(ui, |ui| {
+                for (pos, &i) in indices.iter().enumerate() {
+                    let shortcut = &mut draft.shortcuts[i];
+                    let prev_idx = pos.checked_sub(1).map(|p| indices[p]);
+                    let next_idx = indices.get(pos + 1).copied();
+                    render_shortcut_entry(
+                        ui,
+                        i,
+                        shortcut,
+                        indices.len() <= 3,
+                        prev_idx,
+                        next_idx,
+                        theme,
+                        icons_cache,
+                        icon_message,
+                        &mut changed,
+                        &mut swap,
+                        &mut remove,
+                    );
                 }
             });
-        });
-        response
-            .header_response
-            .on_hover_text(shortcut.path.clone());
+        }
+    }
+
+    ui.add_space(12.0);
+    ui.separator();
+    ui.add_space(8.0);
+    ui.label(egui::RichText::new("Manual shortcuts").strong());
+    ui.add_space(4.0);
+    if manual.is_empty() {
+        ui.label(egui::RichText::new("No manual shortcuts yet.").small().weak());
+    } else {
+        for (pos, &i) in manual.iter().enumerate() {
+            let shortcut = &mut draft.shortcuts[i];
+            let prev_idx = pos.checked_sub(1).map(|p| manual[p]);
+            let next_idx = manual.get(pos + 1).copied();
+            render_shortcut_entry(
+                ui,
+                i,
+                shortcut,
+                count <= 3 || manual.len() <= 3,
+                prev_idx,
+                next_idx,
+                theme,
+                icons_cache,
+                icon_message,
+                &mut changed,
+                &mut swap,
+                &mut remove,
+            );
+        }
     }
 
     ui.add_space(8.0);
@@ -82,6 +129,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut State, theme: &Theme) -> bool {
             path: dirs::home_dir()
                 .map(|p| p.to_string_lossy().into_owned())
                 .unwrap_or_default(),
+            group: None,
             ..Default::default()
         });
         changed = true;
@@ -183,7 +231,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut State, theme: &Theme) -> bool {
             let folder = std::path::PathBuf::from(state.bulk_folder.trim());
             match add_bulk_shortcuts(&mut state.draft.shortcuts, &folder) {
                 Ok(summary) => {
-                    if summary.added > 0 {
+                    if summary.added > 0 || summary.grouped > 0 {
                         changed = true;
                     }
                     state.bulk_message = Some(summary.describe());
@@ -200,6 +248,71 @@ pub fn show(ui: &mut egui::Ui, state: &mut State, theme: &Theme) -> bool {
     }
 
     changed
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_shortcut_entry(
+    ui: &mut egui::Ui,
+    index: usize,
+    shortcut: &mut ShortcutConfig,
+    default_open: bool,
+    prev_idx: Option<usize>,
+    next_idx: Option<usize>,
+    theme: &Theme,
+    icons_cache: &mut icons::Cache,
+    icon_message: &mut Option<String>,
+    changed: &mut bool,
+    swap: &mut Option<(usize, usize)>,
+    remove: &mut Option<usize>,
+) {
+    let title = if shortcut.label.trim().is_empty() {
+        shortcut.id.clone()
+    } else {
+        shortcut.label.clone()
+    };
+
+    let response = egui::CollapsingHeader::new(if title.trim().is_empty() {
+        format!("shortcut {}", index + 1)
+    } else {
+        title
+    })
+    .id_salt(("nyx.settings.shortcut", index))
+    .default_open(default_open)
+    .show(ui, |ui| {
+        ui.horizontal(|ui| {
+            preview(ui, shortcut, theme, icons_cache);
+            ui.vertical(|ui| {
+                *changed |= fields(ui, index, shortcut, theme, icon_message);
+            });
+        });
+
+        ui.horizontal(|ui| {
+            // Words rather than arrow glyphs: egui's default proportional face has no
+            // U+2191/U+2193 and draws them as tofu boxes.
+            if ui
+                .add_enabled(prev_idx.is_some(), egui::Button::new("Move up"))
+                .clicked()
+            {
+                if let Some(prev) = prev_idx {
+                    *swap = Some((index, prev));
+                }
+            }
+            if ui
+                .add_enabled(next_idx.is_some(), egui::Button::new("Move down"))
+                .clicked()
+            {
+                if let Some(next) = next_idx {
+                    *swap = Some((index, next));
+                }
+            }
+            if ui.button("Remove").clicked() {
+                *remove = Some(index);
+            }
+        });
+    });
+    response
+        .header_response
+        .on_hover_text(shortcut.path.clone());
 }
 
 fn fields(
@@ -223,6 +336,11 @@ fn fields(
             changed |=
                 widgets::text_hinted(ui, "Sigil", &mut shortcut.sigil, 160.0, &default_sigil);
             changed |= widgets::text(ui, "Path", &mut shortcut.path, 380.0);
+            let mut group_buf = shortcut.group.clone().unwrap_or_default();
+            if widgets::text_hinted(ui, "Group", &mut group_buf, 200.0, "manual (none)") {
+                shortcut.group = (!group_buf.trim().is_empty()).then_some(group_buf);
+                changed = true;
+            }
 
             ui.label("Icon");
             ui.horizontal(|ui| {
@@ -428,28 +546,43 @@ fn normalize_path_key(path: &str) -> String {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct BulkSummary {
     added: usize,
+    grouped: usize,
     skipped: usize,
 }
 
 impl BulkSummary {
     fn describe(self) -> String {
-        match (self.added, self.skipped) {
-            (0, 0) => "No subfolders found in that folder.".to_string(),
-            (0, s) => format!("All {s} subfolders already have shortcuts."),
-            (a, 0) => format!(
+        match (self.added, self.grouped, self.skipped) {
+            (0, 0, 0) => "No subfolders found in that folder.".to_string(),
+            (0, 0, s) => format!("All {s} subfolders already have shortcuts."),
+            (0, g, _) => format!(
+                "Grouped {g} existing {}.",
+                if g == 1 { "shortcut" } else { "shortcuts" }
+            ),
+            (a, 0, 0) => format!(
                 "Added {a} {}.",
                 if a == 1 { "shortcut" } else { "shortcuts" }
             ),
-            (a, s) => format!(
-                "Added {a} {} ({s} already existed).",
-                if a == 1 { "shortcut" } else { "shortcuts" }
-            ),
+            (a, g, s) => {
+                let mut parts = vec![format!(
+                    "Added {a} {}",
+                    if a == 1 { "shortcut" } else { "shortcuts" }
+                )];
+                if g > 0 {
+                    parts.push(format!("{g} grouped"));
+                }
+                if s > 0 {
+                    parts.push(format!("{s} already existed"));
+                }
+                format!("{}.", parts.join(", "))
+            }
         }
     }
 }
 
 /// Scan `root`'s immediate subfolders and append a shortcut for each one that is not already in
-/// `shortcuts`. Hidden/dot folders are skipped; repo `.ico` files are attached automatically.
+/// `shortcuts`. Hidden/dot folders are skipped; repo `.ico` files are attached automatically, and
+/// each shortcut is grouped under `root`'s folder name.
 fn add_bulk_shortcuts(
     shortcuts: &mut Vec<ShortcutConfig>,
     root: &std::path::Path,
@@ -457,6 +590,11 @@ fn add_bulk_shortcuts(
     if !root.is_dir() {
         return Err(format!("Folder does not exist: {}", root.display()));
     }
+    let root_name = root
+        .file_name()
+        .map(|n| n.to_string_lossy().trim().to_owned())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| root.to_string_lossy().into_owned());
     let entries = std::fs::read_dir(root)
         .map_err(|err| format!("Could not read {}: {err}", root.display()))?;
 
@@ -478,16 +616,27 @@ fn add_bulk_shortcuts(
 
     let mut next_order = shortcuts.iter().map(|s| s.order).max().unwrap_or(0) + 10;
     let mut added = 0usize;
+    let mut grouped = 0usize;
     let mut skipped = 0usize;
 
     for (name, path) in subdirs {
         let path_str = path.to_string_lossy().into_owned();
         let key = normalize_path_key(&path_str);
-        if shortcuts
-            .iter()
-            .any(|s| normalize_path_key(&s.path) == key)
+        if let Some(existing) = shortcuts
+            .iter_mut()
+            .find(|s| normalize_path_key(&s.path) == key)
         {
-            skipped += 1;
+            if existing
+                .group
+                .as_deref()
+                .map(str::trim)
+                .is_none_or(str::is_empty)
+            {
+                existing.group = Some(root_name.clone());
+                grouped += 1;
+            } else {
+                skipped += 1;
+            }
             continue;
         }
 
@@ -504,13 +653,18 @@ fn add_bulk_shortcuts(
             path: path_str,
             icon,
             color: None,
+            group: Some(root_name.clone()),
             order: next_order,
         });
         next_order += 10;
         added += 1;
     }
 
-    Ok(BulkSummary { added, skipped })
+    Ok(BulkSummary {
+        added,
+        grouped,
+        skipped,
+    })
 }
 
 #[cfg(test)]
@@ -542,23 +696,53 @@ mod tests {
 
         let mut list = Vec::new();
         let summary = add_bulk_shortcuts(&mut list, &root).unwrap();
-        assert_eq!(summary, BulkSummary { added: 2, skipped: 0 });
+        assert_eq!(
+            summary,
+            BulkSummary {
+                added: 2,
+                grouped: 0,
+                skipped: 0
+            }
+        );
         assert_eq!(list.len(), 2);
 
+        let expected_group = root.file_name().unwrap().to_string_lossy().into_owned();
         assert_eq!(list[0].label, "Draco");
         assert_eq!(list[0].id, "draco");
         assert_eq!(list[0].sigil, "@draco");
         assert_eq!(list[0].icon, format!("file:{}", draco_ico.display()));
+        assert_eq!(list[0].group.as_deref(), Some(expected_group.as_str()));
 
         assert_eq!(list[1].label, "Nyx");
         assert_eq!(list[1].id, "nyx");
         assert_eq!(list[1].sigil, "@nyx");
         assert_eq!(list[1].icon, "builtin:folder");
+        assert_eq!(list[1].group.as_deref(), Some(expected_group.as_str()));
 
-        // Re-running on the same folder skips all existing paths.
+        // Re-running on the same folder skips all existing grouped paths.
         let again = add_bulk_shortcuts(&mut list, &root).unwrap();
-        assert_eq!(again, BulkSummary { added: 0, skipped: 2 });
+        assert_eq!(
+            again,
+            BulkSummary {
+                added: 0,
+                grouped: 0,
+                skipped: 2
+            }
+        );
         assert_eq!(list.len(), 2);
+
+        // Clearing `group` (like pre-0.1.5 shortcuts) and re-running backfills the group name.
+        list[0].group = None;
+        let backfilled = add_bulk_shortcuts(&mut list, &root).unwrap();
+        assert_eq!(
+            backfilled,
+            BulkSummary {
+                added: 0,
+                grouped: 1,
+                skipped: 1
+            }
+        );
+        assert_eq!(list[0].group.as_deref(), Some(expected_group.as_str()));
 
         std::fs::remove_dir_all(root).unwrap();
     }

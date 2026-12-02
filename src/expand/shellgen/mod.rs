@@ -41,6 +41,10 @@ pub fn alias_file() -> PathBuf {
     data_dir().join("aliases.tsv")
 }
 
+pub fn snippet_file() -> PathBuf {
+    data_dir().join("snippets.tsv")
+}
+
 pub fn init_script(kind: ProfileKind) -> Option<PathBuf> {
     match kind {
         ProfileKind::PowerShell => Some(shell_dir().join("nyx-init.ps1")),
@@ -131,6 +135,7 @@ pub fn regenerate(tables: &Tables) -> std::io::Result<()> {
         write_atomic(&shortcut_file(style), shortcut_tsv(tables, style).as_bytes())?;
     }
     write_atomic(&alias_file(), alias_tsv(tables).as_bytes())?;
+    write_atomic(&snippet_file(), snippet_tsv(tables).as_bytes())?;
 
     write_atomic(&shell_dir().join("nyx-init.ps1"), powershell::SCRIPT.as_bytes())?;
     write_atomic(&shell_dir().join("clink").join("nyx.lua"), clink::SCRIPT.as_bytes())?;
@@ -169,6 +174,44 @@ fn alias_tsv(tables: &Tables) -> String {
         out.push('\t');
         out.push_str(value);
         out.push('\n');
+    }
+    out
+}
+
+/// `<trigger_lower>\t<command_lower_or_*>\t<expansion>` per line.
+///
+/// Conditional rules are emitted before the default rule (`*`) so every shell can stop at the
+/// first matching row. `*` is used instead of an empty field because bash's `IFS=$'\t' read`
+/// collapses consecutive tabs.
+fn snippet_tsv(tables: &Tables) -> String {
+    let mut out = String::new();
+    for snippet in &tables.snippets {
+        let trigger = snippet.trigger.to_ascii_lowercase();
+        if trigger.contains(['\n', '\r', '\t']) {
+            continue;
+        }
+        for cond in &snippet.conditions {
+            if cond.expansion.contains(['\n', '\r', '\t']) {
+                continue;
+            }
+            for cmd in &cond.commands {
+                if cmd.contains(['\n', '\r', '\t']) {
+                    continue;
+                }
+                out.push_str(&trigger);
+                out.push('\t');
+                out.push_str(cmd);
+                out.push('\t');
+                out.push_str(&cond.expansion);
+                out.push('\n');
+            }
+        }
+        if !snippet.expansion.is_empty() && !snippet.expansion.contains(['\n', '\r', '\t']) {
+            out.push_str(&trigger);
+            out.push_str("\t*\t");
+            out.push_str(&snippet.expansion);
+            out.push('\n');
+        }
     }
     out
 }
@@ -238,6 +281,7 @@ mod tests {
             path: r"C:\Users\Nihil\Desktop\Free Tibet".into(),
             icon: String::new(),
             color: None,
+            group: None,
             order: 0,
         }];
         let mut aliases = AliasMap::new();

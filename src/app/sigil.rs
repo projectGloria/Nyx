@@ -439,6 +439,7 @@ mod tests {
             path: format!(r"C:\{id}"),
             icon: String::new(),
             color: None,
+            group: None,
             order: 0,
         }
     }

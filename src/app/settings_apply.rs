@@ -31,7 +31,8 @@ impl NyxApp {
     ) {
         let (theme, theme_problems) = Theme::from_config(&config.theme);
         let (keys, key_problems) = Keys::from_config(&config.keys);
-        let (tables, table_problems) = Tables::from_config(&config.shortcuts, &config.aliases);
+        let (tables, table_problems) =
+            Tables::from_all(&config.shortcuts, &config.aliases, &config.snippets);
         let (new_chords, chord_problems) = chords::Chords::from_config(&config.leader);
         let (quake_settings, quake_problems) = quake::Settings::from_config(&config.quake);
         let tables_changed = tables != self.tables;
@@ -64,6 +65,7 @@ impl NyxApp {
         // keystroke, and six atomic file writes per character typed into a colour field is disk
         // traffic for a change no shell can see.
         if tables_changed {
+            self.refresh_all_tab_icons();
             // Off the UI thread: seven atomic writes measure 26 ms, and this runs on the
             // keystroke that changed the tables — the settings window applies its draft as you
             // type, so editing a shortcut's path used to drop a frame per character. The worker

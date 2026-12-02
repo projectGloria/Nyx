@@ -18,6 +18,7 @@ mod font;
 mod keys;
 mod shells;
 mod shortcuts;
+mod snippets;
 mod system;
 mod theme_tab;
 mod widgets;
@@ -30,16 +31,18 @@ pub enum Tab {
     Keys,
     Shells,
     Aliases,
+    Snippets,
     System,
 }
 
-const TABS: [(Tab, &str); 7] = [
+const TABS: [(Tab, &str); 8] = [
     (Tab::Theme, "Theme"),
     (Tab::Text, "Text & window"),
     (Tab::Shortcuts, "Shortcuts"),
     (Tab::Keys, "Keys"),
     (Tab::Shells, "Shells"),
     (Tab::Aliases, "Aliases"),
+    (Tab::Snippets, "Snippets"),
     (Tab::System, "Quake & Windows"),
 ];
 
@@ -232,6 +235,7 @@ pub fn show(
                         Tab::Keys => keys::show(ui, state, theme),
                         Tab::Shells => shells::show(ui, state, profiles, detected, theme),
                         Tab::Aliases => aliases::show(ui, state),
+                        Tab::Snippets => snippets::show(ui, state),
                         Tab::System => system::show(ui, state, theme),
                     };
                 });

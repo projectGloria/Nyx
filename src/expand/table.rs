@@ -1,8 +1,24 @@
 //! The compiled shortcut and alias tables.
 
-use crate::config::schema::{AliasMap, ShortcutConfig};
+use crate::config::schema::{AliasMap, ShortcutConfig, SnippetConfig};
 use crate::term::profile::PathStyle;
 use crate::win::paths;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SnippetCondition {
+    /// Normalized lowercase command names (e.g. `["agy", "claude"]`).
+    pub commands: Vec<String>,
+    pub expansion: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Snippet {
+    /// Token typed on the command line (e.g. `--bypass`).
+    pub trigger: String,
+    /// Default expansion when no condition matches; empty means conditional-only.
+    pub expansion: String,
+    pub conditions: Vec<SnippetCondition>,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Shortcut {
@@ -13,6 +29,8 @@ pub struct Shortcut {
     pub path: String,
     pub icon: String,
     pub color: Option<String>,
+    /// Parent folder name for bulk-added subfolder shortcuts; `None` for manual shortcuts.
+    pub group: Option<String>,
     pub order: i32,
 }
 
@@ -28,10 +46,21 @@ pub struct Tables {
     pub shortcuts: Vec<Shortcut>,
     /// First-word aliases: `gs` -> `git status`.
     pub aliases: Vec<(String, String)>,
+    /// Custom snippets expandable anywhere on a command line, with optional command conditions.
+    pub snippets: Vec<Snippet>,
 }
 
 impl Tables {
+    #[cfg(test)]
     pub fn from_config(shortcuts: &[ShortcutConfig], aliases: &AliasMap) -> (Self, Vec<String>) {
+        Self::from_all(shortcuts, aliases, &[])
+    }
+
+    pub fn from_all(
+        shortcuts: &[ShortcutConfig],
+        aliases: &AliasMap,
+        snippets: &[SnippetConfig],
+    ) -> (Self, Vec<String>) {
         let mut problems = Vec::new();
         let mut out = Vec::new();
 
@@ -77,6 +106,12 @@ impl Tables {
                     cfg.icon.clone()
                 },
                 color: cfg.color.clone().filter(|c| !c.trim().is_empty()),
+                group: cfg
+                    .group
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|g| !g.is_empty())
+                    .map(str::to_owned),
                 order: cfg.order,
             });
         }
@@ -97,10 +132,73 @@ impl Tables {
             .collect();
         alias_list.sort_by(|a, b| a.0.cmp(&b.0));
 
+        let mut snippet_list = Vec::new();
+        for (i, cfg) in snippets.iter().enumerate() {
+            let trigger = cfg.trigger.trim();
+            if trigger.is_empty() {
+                if !cfg.expansion.trim().is_empty()
+                    || cfg
+                        .conditions
+                        .iter()
+                        .any(|c| !c.command.trim().is_empty() || !c.expansion.trim().is_empty())
+                {
+                    problems.push(format!("snippet #{} has no trigger", i + 1));
+                }
+                continue;
+            }
+            if trigger.contains(char::is_whitespace) || !trigger.is_ascii() {
+                problems.push(format!(
+                    "snippet \"{trigger}\": trigger must be one ASCII word"
+                ));
+                continue;
+            }
+            let default_expansion = cfg.expansion.trim();
+            if default_expansion.contains(['\n', '\r', '\t']) {
+                problems.push(format!(
+                    "snippet \"{trigger}\": expansion cannot contain tabs or newlines"
+                ));
+                continue;
+            }
+
+            let mut conditions = Vec::new();
+            for cond in &cfg.conditions {
+                let exp = cond.expansion.trim();
+                if exp.contains(['\n', '\r', '\t']) {
+                    problems.push(format!(
+                        "snippet \"{trigger}\": conditional expansion cannot contain tabs or newlines"
+                    ));
+                    continue;
+                }
+                let commands: Vec<String> = cond
+                    .command
+                    .split(',')
+                    .filter_map(normalize_command_name)
+                    .collect();
+                if commands.is_empty() || exp.is_empty() {
+                    continue;
+                }
+                conditions.push(SnippetCondition {
+                    commands,
+                    expansion: exp.to_string(),
+                });
+            }
+
+            if default_expansion.is_empty() && conditions.is_empty() {
+                continue;
+            }
+
+            snippet_list.push(Snippet {
+                trigger: trigger.to_string(),
+                expansion: default_expansion.to_string(),
+                conditions,
+            });
+        }
+
         (
             Tables {
                 shortcuts: out,
                 aliases: alias_list,
+                snippets: snippet_list,
             },
             problems,
         )
@@ -118,6 +216,82 @@ impl Tables {
             .find(|(k, _)| k == word)
             .map(|(_, v)| v.as_str())
     }
+
+    /// Resolve a snippet for `token` given the current segment's command (`cmd`) and the
+    /// immediately preceding token (`prev`). Conditional rules are checked in order; the default
+    /// expansion is used when no condition matches.
+    pub fn find_snippet(
+        &self,
+        token: &str,
+        cmd: Option<&str>,
+        prev: Option<&str>,
+    ) -> Option<&str> {
+        let snippet = self
+            .snippets
+            .iter()
+            .find(|s| s.trigger.eq_ignore_ascii_case(token))?;
+        let norm_cmd = cmd.and_then(normalize_command_name);
+        let norm_prev = prev.and_then(normalize_command_name);
+
+        for cond in &snippet.conditions {
+            let matched = cond.commands.iter().any(|wanted| {
+                norm_cmd.as_deref() == Some(wanted.as_str())
+                    || norm_prev.as_deref() == Some(wanted.as_str())
+            });
+            if matched {
+                return Some(cond.expansion.as_str());
+            }
+        }
+        (!snippet.expansion.is_empty()).then_some(snippet.expansion.as_str())
+    }
+
+    /// Find the most specific shortcut whose folder contains `cwd` (exact match or ancestor).
+    pub fn find_shortcut_for_cwd(&self, cwd: &str) -> Option<&Shortcut> {
+        let cwd_key = normalize_dir_key(cwd)?;
+        self.shortcuts
+            .iter()
+            .filter_map(|shortcut| {
+                let key = normalize_dir_key(&shortcut.path)?;
+                let matches = cwd_key == key
+                    || (cwd_key.starts_with(&key)
+                        && cwd_key.as_bytes().get(key.len()) == Some(&b'\\'));
+                matches.then_some((key.len(), shortcut))
+            })
+            .max_by_key(|(len, _)| *len)
+            .map(|(_, shortcut)| shortcut)
+    }
+}
+
+fn normalize_dir_key(raw: &str) -> Option<String> {
+    let path = crate::win::repo_icon::normalize_cwd(raw)?;
+    let s = path.to_string_lossy();
+    let normalized = s
+        .trim()
+        .replace('/', "\\")
+        .trim_end_matches('\\')
+        .to_ascii_lowercase();
+    (!normalized.is_empty()).then_some(normalized)
+}
+
+/// Normalize a command token for snippet condition matching: strip surrounding quotes and path
+/// prefix, lowercase, and strip common Windows executable extensions (`.exe`, `.cmd`, `.bat`, `.ps1`).
+pub fn normalize_command_name(raw: &str) -> Option<String> {
+    let trimmed = raw.trim().trim_matches(|c| c == '"' || c == '\'');
+    if trimmed.is_empty() {
+        return None;
+    }
+    let base = trimmed
+        .rsplit(['\\', '/'])
+        .next()
+        .unwrap_or(trimmed)
+        .to_ascii_lowercase();
+    let stripped = base
+        .strip_suffix(".exe")
+        .or_else(|| base.strip_suffix(".cmd"))
+        .or_else(|| base.strip_suffix(".bat"))
+        .or_else(|| base.strip_suffix(".ps1"))
+        .unwrap_or(&base);
+    (!stripped.is_empty()).then(|| stripped.to_string())
 }
 
 #[cfg(test)]
@@ -132,6 +306,7 @@ mod tests {
             path: path.into(),
             icon: String::new(),
             color: None,
+            group: None,
             order: 0,
         }
     }
@@ -225,5 +400,113 @@ mod tests {
         let (t, _) = Tables::from_config(&[], &map);
         assert_eq!(t.find_alias("gs"), Some("git status"));
         assert_eq!(t.find_alias("empty"), None);
+    }
+
+    #[test]
+    fn find_shortcut_for_cwd_matches_exact_nested_and_deepest() {
+        let parent = cfg("gloria", r"C:\Users\you\Desktop\projectGloria");
+        let child = ShortcutConfig {
+            label: "Nyx".into(),
+            ..cfg("nyx", r"C:\Users\you\Desktop\projectGloria\Nyx")
+        };
+        let (t, _) = Tables::from_config(&[parent, child], &Default::default());
+
+        assert_eq!(
+            t.find_shortcut_for_cwd(r"C:\Users\you\Desktop\projectGloria\Nyx")
+                .map(|s| s.label.as_str()),
+            Some("Nyx")
+        );
+        assert_eq!(
+            t.find_shortcut_for_cwd(r"C:\Users\you\Desktop\projectGloria\Nyx\src\ui")
+                .map(|s| s.label.as_str()),
+            Some("Nyx")
+        );
+        // Path boundary check: Nyx2 must not match Nyx, so it falls back to projectGloria.
+        assert_eq!(
+            t.find_shortcut_for_cwd(r"C:\Users\you\Desktop\projectGloria\Nyx2")
+                .map(|s| s.id.as_str()),
+            Some("gloria")
+        );
+        // WSL path normalization works too.
+        assert_eq!(
+            t.find_shortcut_for_cwd("/mnt/c/Users/you/Desktop/projectGloria/Nyx/src")
+                .map(|s| s.label.as_str()),
+            Some("Nyx")
+        );
+        assert!(t.find_shortcut_for_cwd(r"C:\Windows").is_none());
+    }
+
+    #[test]
+    fn snippet_conditions_match_command_or_prev_and_fall_back_to_default() {
+        use crate::config::schema::{SnippetConditionConfig, SnippetConfig};
+
+        let snippets = vec![SnippetConfig {
+            trigger: "--bypass".into(),
+            expansion: "--dangerously-skip-permissions".into(),
+            conditions: vec![
+                SnippetConditionConfig {
+                    command: "codex".into(),
+                    expansion: "--yolo".into(),
+                },
+                SnippetConditionConfig {
+                    command: "agy, claude".into(),
+                    expansion: "--dangerously-skip-permissions".into(),
+                },
+            ],
+        }];
+        let (t, problems) = Tables::from_all(&[], &Default::default(), &snippets);
+        assert!(problems.is_empty(), "{problems:?}");
+
+        assert_eq!(t.find_snippet("--bypass", Some("codex"), Some("codex")), Some("--yolo"));
+        assert_eq!(
+            t.find_snippet("--bypass", Some(r"C:\tools\Codex.EXE"), Some("--model")),
+            Some("--yolo")
+        );
+        assert_eq!(t.find_snippet("--bypass", Some("npx"), Some("codex")), Some("--yolo"));
+        assert_eq!(
+            t.find_snippet("--bypass", Some("claude"), Some("claude")),
+            Some("--dangerously-skip-permissions")
+        );
+        assert_eq!(
+            t.find_snippet("--BYPASS", Some("agy"), Some("--fast")),
+            Some("--dangerously-skip-permissions")
+        );
+        assert_eq!(
+            t.find_snippet("--bypass", Some("other"), Some("other")),
+            Some("--dangerously-skip-permissions")
+        );
+    }
+
+    #[test]
+    fn conditional_only_snippet_does_not_expand_for_unmatched_command() {
+        use crate::config::schema::{SnippetConditionConfig, SnippetConfig};
+
+        let snippets = vec![SnippetConfig {
+            trigger: "--bypass".into(),
+            expansion: String::new(),
+            conditions: vec![SnippetConditionConfig {
+                command: "codex".into(),
+                expansion: "--yolo".into(),
+            }],
+        }];
+        let (t, problems) = Tables::from_all(&[], &Default::default(), &snippets);
+        assert!(problems.is_empty());
+        assert_eq!(t.find_snippet("--bypass", Some("codex"), Some("codex")), Some("--yolo"));
+        assert_eq!(t.find_snippet("--bypass", Some("echo"), Some("echo")), None);
+    }
+
+    #[test]
+    fn snippet_with_whitespace_trigger_is_reported() {
+        use crate::config::schema::SnippetConfig;
+
+        let snippets = vec![SnippetConfig {
+            trigger: "bad trigger".into(),
+            expansion: "--yolo".into(),
+            conditions: vec![],
+        }];
+        let (t, problems) = Tables::from_all(&[], &Default::default(), &snippets);
+        assert!(t.snippets.is_empty());
+        assert_eq!(problems.len(), 1);
+        assert!(problems[0].contains("one ASCII word"));
     }
 }

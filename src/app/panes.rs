@@ -76,18 +76,45 @@ impl NyxApp {
         self.relayout = true;
         Ok(())
     }
-    /// Update any tab focused on `pane` with the `.ico` discovered for that pane's current CWD.
+    /// Update any tab focused on `pane` with the icon and title resolved from that pane's current
+    /// CWD (matching folder shortcut first, then dynamic repository `.ico` and folder name).
     pub(super) fn refresh_tab_icon_for_pane(&mut self, pane: PaneId) {
-        let icon = self
+        let cwd = self
             .panes
             .get(&pane)
             .and_then(|state| state.integration.cwd.as_deref())
-            .and_then(|cwd| self.repo_icons.icon_for(cwd))
             .map(str::to_owned);
+        let (icon, title) = match cwd.as_deref() {
+            Some(cwd) => {
+                let (repo_icon, repo_title) = self.repo_icons.info_for(cwd);
+                let repo_icon = repo_icon.map(str::to_owned);
+                let repo_title = repo_title.map(str::to_owned);
+                if let Some(shortcut) = self.tables.find_shortcut_for_cwd(cwd) {
+                    let shortcut_icon = if shortcut.icon != "builtin:folder" {
+                        Some(shortcut.icon.clone())
+                    } else {
+                        repo_icon
+                    };
+                    (shortcut_icon, Some(shortcut.label.clone()))
+                } else {
+                    (repo_icon, repo_title)
+                }
+            }
+            None => (None, None),
+        };
         for tab in &mut self.tabs {
             if tab.focused == pane {
                 tab.dynamic_icon = icon.clone();
+                tab.dynamic_title = title.clone();
             }
+        }
+    }
+
+    /// Re-resolve dynamic icon and title for every open tab (e.g. after shortcuts change in Settings).
+    pub(super) fn refresh_all_tab_icons(&mut self) {
+        let focused_panes: Vec<PaneId> = self.tabs.iter().map(|tab| tab.focused).collect();
+        for pane in focused_panes {
+            self.refresh_tab_icon_for_pane(pane);
         }
     }
     pub(super) fn split_focused(&mut self, dir: SplitDir) {

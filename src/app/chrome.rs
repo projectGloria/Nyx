@@ -145,86 +145,129 @@ impl NyxApp {
                     .show(ui, |ui| {
                         if tables.shortcuts.is_empty() {
                             ui.weak("No saved locations");
-                        }
-                        for shortcut in tables.shortcuts.iter() {
-                            let (row_rect, row) = ui.allocate_exact_size(
-                                egui::vec2(ui.available_width(), 28.0),
-                                egui::Sense::click(),
-                            );
-                            let row = row
-                                .on_hover_cursor(egui::CursorIcon::PointingHand)
-                                .on_hover_text(&shortcut.path);
-                            if row.hovered() {
-                                ui.painter().rect_filled(
-                                    row_rect,
-                                    4.0,
-                                    visuals::to_color32(theme.selection_bg),
-                                );
-                                let marker = egui::Rect::from_min_size(
-                                    row_rect.min,
-                                    egui::vec2(3.0, row_rect.height()),
-                                );
-                                ui.painter().rect_filled(
-                                    marker,
-                                    2.0,
-                                    visuals::to_color32(theme.accent),
-                                );
+                        } else {
+                            let mut groups: Vec<(&str, Vec<&crate::expand::table::Shortcut>)> =
+                                Vec::new();
+                            let mut manual: Vec<&crate::expand::table::Shortcut> = Vec::new();
+                            for shortcut in &tables.shortcuts {
+                                if let Some(group) = shortcut.group.as_deref() {
+                                    if let Some((_, list)) = groups
+                                        .iter_mut()
+                                        .find(|(name, _)| name.eq_ignore_ascii_case(group))
+                                    {
+                                        list.push(shortcut);
+                                    } else {
+                                        groups.push((group, vec![shortcut]));
+                                    }
+                                } else {
+                                    manual.push(shortcut);
+                                }
                             }
-                            let icon_rect = egui::Rect::from_center_size(
-                                egui::pos2(row_rect.min.x + 18.0, row_rect.center().y),
-                                egui::vec2(20.0, 20.0),
-                            );
-                            let tint = shortcut
-                                .color
-                                .as_deref()
-                                .and_then(crate::theme::Rgba::parse_hex)
-                                .unwrap_or(theme.accent);
-                            let texture = match icons::Icon::parse(&shortcut.icon) {
-                                icons::Icon::File(path) => icon_cache.file(ui.ctx(), &path),
-                                icons::Icon::Exe(path) => icon_cache.exe(ui.ctx(), &path),
-                                icons::Icon::Builtin(builtin) => {
+                            let has_groups = !groups.is_empty();
+                            let mut draw_row = |ui: &mut egui::Ui,
+                                                shortcut: &crate::expand::table::Shortcut| {
+                                let (row_rect, row) = ui.allocate_exact_size(
+                                    egui::vec2(ui.available_width(), 28.0),
+                                    egui::Sense::click(),
+                                );
+                                let row = row
+                                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                    .on_hover_text(&shortcut.path);
+                                if row.hovered() {
+                                    ui.painter().rect_filled(
+                                        row_rect,
+                                        4.0,
+                                        visuals::to_color32(theme.selection_bg),
+                                    );
+                                    let marker = egui::Rect::from_min_size(
+                                        row_rect.min,
+                                        egui::vec2(3.0, row_rect.height()),
+                                    );
+                                    ui.painter().rect_filled(
+                                        marker,
+                                        2.0,
+                                        visuals::to_color32(theme.accent),
+                                    );
+                                }
+                                let icon_rect = egui::Rect::from_center_size(
+                                    egui::pos2(row_rect.min.x + 18.0, row_rect.center().y),
+                                    egui::vec2(20.0, 20.0),
+                                );
+                                let tint = shortcut
+                                    .color
+                                    .as_deref()
+                                    .and_then(crate::theme::Rgba::parse_hex)
+                                    .unwrap_or(theme.accent);
+                                let texture = match icons::Icon::parse(&shortcut.icon) {
+                                    icons::Icon::File(path) => icon_cache.file(ui.ctx(), &path),
+                                    icons::Icon::Exe(path) => icon_cache.exe(ui.ctx(), &path),
+                                    icons::Icon::Builtin(builtin) => {
+                                        icons::draw_builtin(
+                                            ui.painter(),
+                                            icon_rect,
+                                            builtin,
+                                            visuals::to_color32(tint),
+                                        );
+                                        None
+                                    }
+                                };
+                                if let Some(texture) = texture {
+                                    ui.painter().image(
+                                        texture.id(),
+                                        icons::fitted_rect(icon_rect, texture),
+                                        egui::Rect::from_min_max(
+                                            egui::Pos2::ZERO,
+                                            egui::pos2(1.0, 1.0),
+                                        ),
+                                        egui::Color32::WHITE,
+                                    );
+                                } else if !matches!(
+                                    icons::Icon::parse(&shortcut.icon),
+                                    icons::Icon::Builtin(_)
+                                ) {
                                     icons::draw_builtin(
                                         ui.painter(),
                                         icon_rect,
-                                        builtin,
+                                        icons::Builtin::Folder,
                                         visuals::to_color32(tint),
                                     );
-                                    None
+                                }
+                                ui.painter().with_clip_rect(row_rect).text(
+                                    egui::pos2(row_rect.min.x + 36.0, row_rect.center().y),
+                                    egui::Align2::LEFT_CENTER,
+                                    &shortcut.label,
+                                    egui::FontId::proportional(14.0),
+                                    visuals::to_color32(theme.fg),
+                                );
+                                if row.clicked() {
+                                    // The one entry that was actually chosen, so the `&mut self` calls
+                                    // below are not blocked by a borrow of the table.
+                                    chosen = Some(shortcut.clone());
+                                    ui.close();
                                 }
                             };
-                            if let Some(texture) = texture {
-                                ui.painter().image(
-                                    texture.id(),
-                                    icons::fitted_rect(icon_rect, texture),
-                                    egui::Rect::from_min_max(
-                                        egui::Pos2::ZERO,
-                                        egui::pos2(1.0, 1.0),
-                                    ),
-                                    egui::Color32::WHITE,
-                                );
-                            } else if !matches!(
-                                icons::Icon::parse(&shortcut.icon),
-                                icons::Icon::Builtin(_)
-                            ) {
-                                icons::draw_builtin(
-                                    ui.painter(),
-                                    icon_rect,
-                                    icons::Builtin::Folder,
-                                    visuals::to_color32(tint),
-                                );
+
+                            for (group_idx, (root_name, items)) in groups.iter().enumerate() {
+                                if group_idx > 0 {
+                                    ui.add_space(4.0);
+                                    ui.separator();
+                                }
+                                ui.label(egui::RichText::new(*root_name).small().weak());
+                                for shortcut in items {
+                                    draw_row(ui, shortcut);
+                                }
                             }
-                            ui.painter().with_clip_rect(row_rect).text(
-                                egui::pos2(row_rect.min.x + 36.0, row_rect.center().y),
-                                egui::Align2::LEFT_CENTER,
-                                &shortcut.label,
-                                egui::FontId::proportional(14.0),
-                                visuals::to_color32(theme.fg),
-                            );
-                            if row.clicked() {
-                                // The one entry that was actually chosen, so the `&mut self` calls
-                                // below are not blocked by a borrow of the table.
-                                chosen = Some(shortcut.clone());
-                                ui.close();
+                            if !manual.is_empty() {
+                                if has_groups {
+                                    ui.add_space(4.0);
+                                    ui.separator();
+                                    ui.label(
+                                        egui::RichText::new("Manual shortcuts").small().weak(),
+                                    );
+                                }
+                                for shortcut in manual {
+                                    draw_row(ui, shortcut);
+                                }
                             }
                         }
                     });

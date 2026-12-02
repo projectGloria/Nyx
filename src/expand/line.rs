@@ -38,6 +38,22 @@ fn tokens(line: &str) -> Vec<(usize, usize)> {
     out
 }
 
+/// Given the portion of a command line strictly before a token, return `(cmd, prev)` where `cmd`
+/// is the first word of the current command segment (after any `;`, `|`, or `&`) and `prev` is
+/// the immediately preceding word in that segment.
+pub fn command_context(prefix: &str) -> (Option<&str>, Option<&str>) {
+    let segment = match prefix.rfind([';', '|', '&']) {
+        Some(pos) => &prefix[pos + 1..],
+        None => prefix,
+    };
+    let mut words = segment.split_whitespace();
+    let Some(first) = words.next() else {
+        return (None, None);
+    };
+    let last = words.next_back().unwrap_or(first);
+    (Some(first), Some(last))
+}
+
 /// Rewrite every expandable token, preserving the original spacing exactly.
 pub fn expand_line(line: &str, tables: &Tables, style: PathStyle) -> String {
     let spans = tokens(line);
@@ -57,9 +73,15 @@ pub fn expand_line(line: &str, tables: &Tables, style: PathStyle) -> String {
         } else if idx == 0 {
             // Aliases are a *command* concept: only the first word is one. Otherwise `echo gs`
             // would print "git status".
-            tables.find_alias(token).map(|s| s.to_string())
+            tables
+                .find_alias(token)
+                .or_else(|| tables.find_snippet(token, None, None))
+                .map(|s| s.to_string())
         } else {
-            None
+            let (cmd, prev) = command_context(&out);
+            tables
+                .find_snippet(token, cmd, prev)
+                .map(|s| s.to_string())
         };
 
         out.push_str(replacement.as_deref().unwrap_or(token));
@@ -88,9 +110,13 @@ pub fn on_space(line: &str, tables: &Tables, style: PathStyle) -> Option<Expansi
     let replacement = if let Some(shortcut) = tables.find_sigil(token) {
         shortcut.expansion(style)
     } else if is_first {
-        tables.find_alias(token)?.to_string()
+        tables
+            .find_alias(token)
+            .or_else(|| tables.find_snippet(token, None, None))?
+            .to_string()
     } else {
-        return None;
+        let (cmd, prev) = command_context(&line[..start]);
+        tables.find_snippet(token, cmd, prev)?.to_string()
     };
 
     Some(Expansion { backspaces: token.chars().count(), text: replacement })
@@ -123,6 +149,7 @@ mod tests {
                 path: r"C:\Users\Nihil\Desktop\Free Tibet".into(),
                 icon: String::new(),
                 color: None,
+                group: None,
                 order: 0,
             },
             ShortcutConfig {
@@ -132,6 +159,7 @@ mod tests {
                 path: r"C:\Users\Nihil\Desktop\Free Tibet\Nyx".into(),
                 icon: String::new(),
                 color: None,
+                group: None,
                 order: 1,
             },
         ];
@@ -217,5 +245,50 @@ mod tests {
         let e = on_submit("échò @tibet", &t, WIN).unwrap();
         assert_eq!(e.backspaces, 11);
         assert_ne!(e.backspaces, "échò @tibet".len());
+    }
+
+    #[test]
+    fn snippet_expands_differently_by_command_on_space_and_submit() {
+        use crate::config::schema::{SnippetConditionConfig, SnippetConfig};
+
+        let snippets = vec![SnippetConfig {
+            trigger: "--bypass".into(),
+            expansion: "--dangerously-skip-permissions".into(),
+            conditions: vec![SnippetConditionConfig {
+                command: "codex".into(),
+                expansion: "--yolo".into(),
+            }],
+        }];
+        let t = Tables::from_all(&[], &Default::default(), &snippets).0;
+
+        assert_eq!(
+            on_space("claude --bypass", &t, WIN).unwrap().text,
+            "--dangerously-skip-permissions"
+        );
+        assert_eq!(
+            on_space("agy --model fast --bypass", &t, WIN).unwrap().text,
+            "--dangerously-skip-permissions"
+        );
+        assert_eq!(on_space("codex --bypass", &t, WIN).unwrap().text, "--yolo");
+        assert_eq!(
+            on_space("codex --model o3 --bypass", &t, WIN).unwrap().text,
+            "--yolo"
+        );
+        assert_eq!(
+            on_space("echo hi && codex --bypass", &t, WIN).unwrap().text,
+            "--yolo"
+        );
+        assert_eq!(
+            on_space("npx codex --bypass", &t, WIN).unwrap().text,
+            "--yolo"
+        );
+        assert_eq!(
+            on_submit("codex --bypass", &t, WIN).unwrap().text,
+            "codex --yolo"
+        );
+        assert_eq!(
+            on_submit("claude --bypass", &t, WIN).unwrap().text,
+            "claude --dangerously-skip-permissions"
+        );
     }
 }

@@ -263,7 +263,8 @@ impl NyxApp {
         let config = Arc::new(config);
         let (theme, theme_problems) = Theme::from_config(&config.theme);
         let (keys, key_problems) = Keys::from_config(&config.keys);
-        let (tables, table_problems) = Tables::from_config(&config.shortcuts, &config.aliases);
+        let (tables, table_problems) =
+            Tables::from_all(&config.shortcuts, &config.aliases, &config.snippets);
         let (chords, chord_problems) = chords::Chords::from_config(&config.leader);
         let (quake_settings, quake_problems) = quake::Settings::from_config(&config.quake);
         log::info!(
@@ -1735,6 +1736,7 @@ mod tests {
                 path: r"C:\Free Tibet".into(),
                 icon: String::new(),
                 color: None,
+                group: None,
                 order: 0,
             }],
             &AliasMap::new(),

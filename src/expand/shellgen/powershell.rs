@@ -36,10 +36,33 @@ function Nyx-LoadTable([string]$Path) {
     return $table
 }
 
+function Nyx-LoadSnippets([string]$Path) {
+    $table = @{}
+    if ($Path -and (Test-Path -LiteralPath $Path)) {
+        foreach ($line in [System.IO.File]::ReadAllLines($Path)) {
+            if ($line -eq '') { continue }
+            $i1 = $line.IndexOf("`t")
+            if ($i1 -lt 1) { continue }
+            $i2 = $line.IndexOf("`t", $i1 + 1)
+            if ($i2 -lt 0) { continue }
+            $key = $line.Substring(0, $i1).ToLowerInvariant()
+            $cond = $line.Substring($i1 + 1, $i2 - $i1 - 1)
+            $exp = $line.Substring($i2 + 1)
+            if (-not $table.ContainsKey($key)) {
+                $table[$key] = New-Object System.Collections.ArrayList
+            }
+            [void]$table[$key].Add(@{ c = $cond; e = $exp })
+        }
+    }
+    return $table
+}
+
 $script:NyxShortcutPath = $env:NYX_SHORTCUTS
 $script:NyxAliasPath = $env:NYX_ALIASES
+$script:NyxSnippetPath = $env:NYX_SNIPPETS
 $script:NyxShortcuts = Nyx-LoadTable $script:NyxShortcutPath
 $script:NyxAliases = Nyx-LoadTable $script:NyxAliasPath
+$script:NyxSnippets = Nyx-LoadSnippets $script:NyxSnippetPath
 $script:NyxStamp = $null
 $script:NyxDefinedAliases = @()
 
@@ -70,6 +93,7 @@ function Nyx-Refresh {
         $script:NyxStamp = $stamp
         $script:NyxShortcuts = Nyx-LoadTable $script:NyxShortcutPath
         $script:NyxAliases = Nyx-LoadTable $script:NyxAliasPath
+        $script:NyxSnippets = Nyx-LoadSnippets $script:NyxSnippetPath
         Nyx-DefineAliases
     }
 }
@@ -101,6 +125,37 @@ function Nyx-DefineAliases {
 }
 Nyx-DefineAliases
 
+function Nyx-NormalizeCmd([string]$Word) {
+    if ([string]::IsNullOrWhiteSpace($Word)) { return $null }
+    $w = $Word.Trim().Trim('"', "'")
+    if ($w -eq '') { return $null }
+    $slash = $w.LastIndexOfAny([char[]]@('\', '/'))
+    if ($slash -ge 0) { $w = $w.Substring($slash + 1) }
+    $w = $w.ToLowerInvariant()
+    foreach ($ext in @('.exe', '.cmd', '.bat', '.ps1')) {
+        if ($w.EndsWith($ext)) { $w = $w.Substring(0, $w.Length - $ext.Length); break }
+    }
+    if ($w -eq '') { return $null }
+    return $w
+}
+
+function Nyx-FindSnippet([string]$Token, [string]$Prefix) {
+    $rules = $script:NyxSnippets[$Token.ToLowerInvariant()]
+    if ($null -eq $rules) { return $null }
+    $seg = $Prefix
+    $sep = $seg.LastIndexOfAny([char[]]@(';', '|', '&'))
+    if ($sep -ge 0) { $seg = $seg.Substring($sep + 1) }
+    $words = @($seg.Split([char[]]@(' ', "`t"), [System.StringSplitOptions]::RemoveEmptyEntries))
+    $cmd = if ($words.Count -gt 0) { Nyx-NormalizeCmd $words[0] } else { $null }
+    $prev = if ($words.Count -gt 0) { Nyx-NormalizeCmd $words[$words.Count - 1] } else { $null }
+    foreach ($rule in $rules) {
+        if ($rule.c -eq '*' -or ($null -ne $cmd -and $rule.c -eq $cmd) -or ($null -ne $prev -and $rule.c -eq $prev)) {
+            return $rule.e
+        }
+    }
+    return $null
+}
+
 if (Get-Module -ListAvailable -Name PSReadLine) {
     Import-Module PSReadLine -ErrorAction SilentlyContinue
 
@@ -128,6 +183,8 @@ if (Get-Module -ListAvailable -Name PSReadLine) {
         } elseif ($start -eq 0 -and $script:NyxAliases.ContainsKey($token)) {
             # Aliases are commands, so only the first word of the line is one.
             $replacement = $script:NyxAliases[$token]
+        } else {
+            $replacement = Nyx-FindSnippet $token ($line.Substring(0, $start))
         }
 
         if ($null -eq $replacement) { return $false }
@@ -294,5 +351,27 @@ if ($bound) { "bound:" + $bound.Function } else { "unbound" }
 "#,
         );
         assert_eq!(out, "unbound");
+    }
+
+    #[test]
+    fn powershell_snippet_lookup_respects_command_conditions() {
+        let out = run_in_powershell(
+            r#"
+$tmp = Join-Path $env:TEMP ("nyx-ps-snip-" + [guid]::NewGuid().ToString("N") + ".tsv")
+[System.IO.File]::WriteAllText($tmp, "--bypass`tcodex`t--yolo`n--bypass`t*`t--dangerously-skip-permissions`n")
+$script:NyxSnippets = Nyx-LoadSnippets $tmp
+Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue
+Write-Output ("claude=" + (Nyx-FindSnippet '--bypass' 'claude '))
+Write-Output ("agy=" + (Nyx-FindSnippet '--bypass' 'agy --fast '))
+Write-Output ("codex=" + (Nyx-FindSnippet '--bypass' 'codex '))
+Write-Output ("codex_chain=" + (Nyx-FindSnippet '--bypass' 'echo hi; C:\bin\Codex.exe --model o3 '))
+Write-Output ("npx_codex=" + (Nyx-FindSnippet '--bypass' 'npx codex '))
+"#,
+        );
+        assert!(out.contains("claude=--dangerously-skip-permissions"), "{out}");
+        assert!(out.contains("agy=--dangerously-skip-permissions"), "{out}");
+        assert!(out.contains("codex=--yolo"), "{out}");
+        assert!(out.contains("codex_chain=--yolo"), "{out}");
+        assert!(out.contains("npx_codex=--yolo"), "{out}");
     }
 }

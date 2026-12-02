@@ -188,6 +188,10 @@ impl Profile {
                 "NYX_ALIASES".into(),
                 shellgen::alias_file().to_string_lossy().into_owned(),
             );
+            spec.env.insert(
+                "NYX_SNIPPETS".into(),
+                shellgen::snippet_file().to_string_lossy().into_owned(),
+            );
             if self.kind == ProfileKind::Cmd {
                 spec.env.insert(
                     "CLINK_PATH".into(),

@@ -47,24 +47,44 @@ const SKIP_DIRS: &[&str] = &[
     "gloriaTools",
 ];
 
-/// Cache of resolved `file:<path>` icon specs keyed by raw working directory string.
+/// Cached icon and repository/folder title resolved for a working directory.
+#[derive(Debug, Clone, Default)]
+struct CachedInfo {
+    icon: Option<String>,
+    title: Option<String>,
+}
+
+/// Cache of resolved `file:<path>` icon specs and repo titles keyed by raw working directory string.
 #[derive(Default)]
 pub struct Cache {
-    by_cwd: FxHashMap<String, Option<String>>,
+    by_cwd: FxHashMap<String, CachedInfo>,
 }
 
 impl Cache {
     /// Return the `file:<path>` icon spec for `cwd`, searching disk only on a cache miss.
+    #[allow(dead_code)]
     pub fn icon_for(&mut self, cwd: &str) -> Option<&str> {
+        self.info_for(cwd).0
+    }
+
+    /// Return `(icon_spec, repo_or_folder_title)` for `cwd`, searching disk only on a cache miss.
+    pub fn info_for(&mut self, cwd: &str) -> (Option<&str>, Option<&str>) {
         let key = cwd.trim();
         if key.is_empty() {
-            return None;
+            return (None, None);
         }
         if !self.by_cwd.contains_key(key) {
-            let found = find_for_cwd(key).map(|p| format!("file:{}", p.display()));
-            self.by_cwd.insert(key.to_owned(), found);
+            let (icon_path, title) = find_info_for_cwd(key);
+            let info = CachedInfo {
+                icon: icon_path.map(|p| format!("file:{}", p.display())),
+                title,
+            };
+            self.by_cwd.insert(key.to_owned(), info);
         }
-        self.by_cwd.get(key).and_then(Option::as_deref)
+        match self.by_cwd.get(key) {
+            Some(info) => (info.icon.as_deref(), info.title.as_deref()),
+            None => (None, None),
+        }
     }
 
     /// Drop cached lookups (for example, if the user opens settings to refresh icons).
@@ -116,13 +136,41 @@ pub fn normalize_cwd(raw: &str) -> Option<PathBuf> {
 ///
 /// If `cwd` is inside a Git repository, searches from the repository root so navigating into
 /// `src/` or `assets/` keeps showing the repository's icon. Otherwise searches `cwd` itself.
+#[cfg(test)]
 pub fn find_for_cwd(cwd: &str) -> Option<PathBuf> {
-    let dir = normalize_cwd(cwd)?;
+    find_info_for_cwd(cwd).0
+}
+
+/// Find `(icon_path, repo_or_folder_title)` for `cwd`.
+///
+/// A title is returned when `cwd` is inside a Git repository (using the repo root folder name)
+/// or when `cwd` itself carries a `.ico` file (using `cwd`'s folder name). Ordinary directories
+/// with neither return `(None, None)` so the tab keeps the shell's own title.
+pub fn find_info_for_cwd(cwd: &str) -> (Option<PathBuf>, Option<String>) {
+    let Some(dir) = normalize_cwd(cwd) else {
+        return (None, None);
+    };
     if !dir.is_dir() {
-        return None;
+        return (None, None);
     }
-    let root = find_repo_root(&dir).unwrap_or(dir);
-    find_in_dir(&root)
+    if let Some(root) = find_repo_root(&dir) {
+        let title = folder_title(&root);
+        let icon = find_in_dir(&root);
+        return (icon, title);
+    }
+    let icon = find_in_dir(&dir);
+    let title = if icon.is_some() {
+        folder_title(&dir)
+    } else {
+        None
+    };
+    (icon, title)
+}
+
+fn folder_title(path: &Path) -> Option<String> {
+    path.file_name()
+        .map(|n| n.to_string_lossy().trim().to_owned())
+        .filter(|s| !s.is_empty())
 }
 
 /// Climb up from `dir` looking for a `.git` directory or file (worktree/submodule).
@@ -270,6 +318,24 @@ mod tests {
         std::fs::write(&draco, b"c").unwrap();
 
         assert_eq!(find_in_dir(&repo), Some(draco));
+
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn find_info_for_cwd_returns_repo_title_for_git_repo_and_icon_folder() {
+        let root = temp_dir("title");
+        let repo = root.join("Draco");
+        std::fs::create_dir_all(repo.join(".git")).unwrap();
+        std::fs::create_dir_all(repo.join("src")).unwrap();
+
+        let (icon, title) = find_info_for_cwd(&repo.join("src").to_string_lossy());
+        assert!(icon.is_none());
+        assert_eq!(title.as_deref(), Some("Draco"));
+
+        let plain = root.join("PlainFolder");
+        std::fs::create_dir_all(&plain).unwrap();
+        assert_eq!(find_info_for_cwd(&plain.to_string_lossy()), (None, None));
 
         std::fs::remove_dir_all(root).unwrap();
     }

@@ -15,6 +15,7 @@ pub enum Hint {
     /// A finished sigil somewhere in the line: this is the path it stands for.
     Path { label: String, path: String },
     Alias { name: String, expansion: String },
+    Snippet { trigger: String, expansion: String },
     Builtin { name: String, text: &'static str },
 }
 
@@ -25,6 +26,7 @@ impl Hint {
             Hint::OpensTab { label, path } => format!("↵ opens {label} in a new tab — {path}"),
             Hint::Path { label, path } => format!("{label} — {path}"),
             Hint::Alias { name, expansion } => format!("{name} → {expansion}"),
+            Hint::Snippet { trigger, expansion } => format!("{trigger} → {expansion}"),
             Hint::Builtin { name, text } => format!("{name} — {text}"),
         }
     }
@@ -50,8 +52,21 @@ pub fn for_line(line: &str, tables: &Tables) -> Option<Hint> {
 
     // The token under the cursor rather than any sigil in the line: the one being typed is the
     // one being asked about, and describing an argument three words back is noise.
-    if let Some(shortcut) = complete::trailing_token(line).and_then(|t| tables.find_sigil(t)) {
-        return Some(Hint::Path { label: shortcut.label.clone(), path: shortcut.path.clone() });
+    if let Some(token) = complete::trailing_token(line) {
+        if let Some(shortcut) = tables.find_sigil(token) {
+            return Some(Hint::Path {
+                label: shortcut.label.clone(),
+                path: shortcut.path.clone(),
+            });
+        }
+        let prefix = &line[..line.len().saturating_sub(token.len())];
+        let (cmd, prev) = crate::expand::line::command_context(prefix);
+        if let Some(expansion) = tables.find_snippet(token, cmd, prev) {
+            return Some(Hint::Snippet {
+                trigger: token.to_string(),
+                expansion: expansion.to_string(),
+            });
+        }
     }
 
     // Past the first word we are looking at arguments, and this module has nothing true to say
@@ -154,6 +169,7 @@ mod tests {
             path: r"C:\Users\Nihil\Desktop\Free Tibet\Nyx".into(),
             icon: String::new(),
             color: None,
+            group: None,
             order: 0,
         }];
         let mut aliases = AliasMap::new();
@@ -226,5 +242,35 @@ mod tests {
     fn an_empty_line_says_nothing() {
         assert_eq!(for_line("", &tables()), None);
         assert_eq!(for_line("   ", &tables()), None);
+    }
+
+    #[test]
+    fn snippet_hint_reflects_active_command_condition() {
+        use crate::config::schema::{SnippetConditionConfig, SnippetConfig};
+
+        let snippets = vec![SnippetConfig {
+            trigger: "--bypass".into(),
+            expansion: "--dangerously-skip-permissions".into(),
+            conditions: vec![SnippetConditionConfig {
+                command: "codex".into(),
+                expansion: "--yolo".into(),
+            }],
+        }];
+        let t = Tables::from_all(&[], &Default::default(), &snippets).0;
+
+        assert_eq!(
+            for_line("codex --bypass", &t),
+            Some(Hint::Snippet {
+                trigger: "--bypass".into(),
+                expansion: "--yolo".into(),
+            })
+        );
+        assert_eq!(
+            for_line("claude --bypass", &t),
+            Some(Hint::Snippet {
+                trigger: "--bypass".into(),
+                expansion: "--dangerously-skip-permissions".into(),
+            })
+        );
     }
 }

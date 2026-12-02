@@ -202,6 +202,7 @@ mod tests {
             path: r"C:\Free Tibet".into(),
             icon: String::new(),
             color: None,
+            group: None,
             order: 0,
         }];
         let mut aliases = AliasMap::new();
