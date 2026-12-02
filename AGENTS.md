@@ -20,21 +20,21 @@ Nyx is a Windows terminal emulator built in Rust. ConPTY hosts shells and eframe
 - **Version files:** Keep `Cargo.toml`, the nyx package in `Cargo.lock`, and `gloria.toml` aligned. Keep the four-part assembly identity in `nyx.manifest` aligned with the app release.
 
 ## Personal Rules (Brain)
-- **Commit Format:** Write one plain sentence explaining the change and its reason. Omit conventional-commit prefixes.
-- **Commit & Push Policy:** Commit, tag or push only on explicit request. For “commit and push”, verify build and tests, commit on main and push to origin main. Never force-push main.
-- **Releases:** Use only /monjita-github-release to bump, dispatch and monitor publication. Never create release tags or GitHub Releases by hand.
-- **Path Privacy:** Use `C:\Users\you` for example paths in documentation, comments and examples.
-- **Release Workflow:** Follow the GloriaSetup release template with shared check and release jobs on main and a project-specific build job. Keep GloriaSetup unpinned.
-- **Window Chrome:** Use a frameless titlebar with a drag region, double-click maximize and custom minimize, maximize and close controls.
-- **Desktop Shell Lock:** Fit the shell to the viewport, scroll within panes and disable text selection on chrome.
-- **Scrollbars:** Use themed 4–6 px scrollbars with transparent tracks and no layout shift.
-- **Interactive Controls:** Style hover, active, keyboard-focus and disabled states with 120–180 ms transitions.
-- **Git Branching:** Work directly on main. Create branches or worktrees only on explicit request.
-- **Versioning:** Leave versions alone during normal work. The user chooses the release version and /monjita-github-release updates all version files together.
+- **Commit Format:** Write one plain sentence stating what changed and why; do not use `feat:`/`fix:`/`chore:` conventional-commit prefixes.
+- **Commit & Push Policy:** Never run `git commit`, `git tag`, or `git push` unless explicitly asked; never force-push to `main`. When the user says "commit and push", verify the build and tests pass, commit on `main`, and push to `origin main`. Pushing never releases anything.
+- **Releases:** Only through `/gloria-github-release` (`brain release`); never create release tags or releases by hand.
+- **Path Privacy:** Always use `C:\Users\you` in documentation, comments, and examples—never hardcode the local machine's real username.
+- **Release Workflow:** `.github/workflows/release.yml` is a copy of `GloriaSetup/templates/release.yml`; edit only its `build` job (see `.brain/github-actions.md`).
+- **Window Chrome:** Disable native OS titlebars; build an integrated frameless titlebar with drag region, double-click maximize, and custom min/max/close controls.
+- **Desktop Shell Lock:** Lock the app shell to `100vw x 100vh` (`overflow: hidden`) with internal scroll panes and `user-select: none` on UI chrome.
+- **Scrollbars:** Ban raw OS scrollbars; use thin (4–6px) themed scrollbars with transparent tracks and zero layout shift.
+- **Interactive Controls:** Custom-style all form controls; define explicit `hover`, `active`, `focus-visible`, and `disabled` states with snappy 120–180ms transitions.
+- **Git Branching:** Never create new branches or git worktrees. Always work directly on `main` until explicitly told otherwise.
+- **Versioning:** Never bump versions during normal work. The user picks the version at release time and `/gloria-github-release` sets it in every version file at once; keep version files in sync with each other otherwise.
 
 ## Playbooks (Read Before Task)
-- Read `.brain/building-the-project.md` before compiling release binaries, packaging or building an installer.
-- Read `.brain/github-actions.md` before editing workflows, setting up releases or debugging a failed release.
+- **Building & Packaging:** Read `.brain/building-the-project.md` before packaging, compiling release binaries, or building an installer.
+- **GitHub Actions & Releases:** Read `.brain/github-actions.md` before creating/modifying `.github/workflows/*.yml`, setting up release automation, or debugging a failed release.
 
 ## Repo Guardrails & Gotchas
 - **Repaints:** Route PTY output through RepaintCoalescer::poke to cap output-driven paints at 60 Hz. Keep input-driven repaints immediate.
@@ -62,4 +62,4 @@ Nyx is a Windows terminal emulator built in Rust. ConPTY hosts shells and eframe
 - Run the compile, test and lint gates above. For release work, run the locked release build and check all four version files.
 - Exercise changed rendering, ConPTY, global hotkeys, Quake, end-to-end IPC and cursor subclassing in a running Nyx window.
 
-<!-- brain-sync: cb66c48eed22 -->
+<!-- brain-sync: 5c5ab84327c4 repo: 7d344eac2136 -->

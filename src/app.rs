@@ -188,6 +188,10 @@ pub struct NyxApp {
     _config_watcher: Option<watch::ConfigWatcher>,
     pending_config: Option<(Arc<Config>, Vec<String>)>,
     toasts: Vec<(String, Instant)>,
+    /// First-launch prompt offering to add Nyx's install directory to the user's `PATH`.
+    path_prompt: Option<std::path::PathBuf>,
+    /// Screen rectangle of the PATH prompt on the last frame, subtracted from grid pointer routing.
+    path_prompt_rect: Option<egui::Rect>,
     custom_cursor: crate::win::cursor::CustomCursor,
     cursor_on: bool,
     cursor_phase: Instant,
@@ -395,6 +399,13 @@ impl NyxApp {
             }
         }
 
+        let path_prompt = std::env::current_exe().ok().and_then(|exe| {
+            let dir = exe.parent()?.to_path_buf();
+            let dismissed = crate::win::user_path::is_prompt_dismissed();
+            let installed = crate::win::user_path::is_installed(&dir);
+            crate::win::user_path::should_prompt(&exe, dismissed, installed).then_some(dir)
+        });
+
         let sounds = crate::win::sounds::Sounds::new(&config.sounds);
         let mut app = Self {
             config,
@@ -451,6 +462,8 @@ impl NyxApp {
             _config_watcher: config_watcher,
             pending_config: None,
             toasts,
+            path_prompt,
+            path_prompt_rect: None,
             custom_cursor: Default::default(),
             cursor_on: true,
             cursor_phase: Instant::now(),
@@ -1117,6 +1130,7 @@ impl eframe::App for NyxApp {
                 .then(|| findbar::rect(rect))
                 .into_iter()
                 .chain(self.completion.blocked)
+                .chain(self.path_prompt_rect)
                 .collect();
             self.handle_mouse(ui, &blocks, &copy_buttons);
         }
@@ -1320,6 +1334,8 @@ impl eframe::App for NyxApp {
             ctx.request_repaint_after(Duration::from_millis(250));
         }
 
+        self.draw_path_prompt(ui);
+
         if self.search.open {
             let action = findbar::show(ui, rect, &self.search, self.search_visible, &self.theme);
             match action {
@@ -1366,6 +1382,10 @@ impl eframe::App for NyxApp {
             );
             if changed {
                 self.apply_draft(&ctx, frame);
+            }
+            if self.settings.path_message.is_some() && self.path_prompt.is_some() {
+                self.path_prompt = None;
+                self.path_prompt_rect = None;
             }
         }
 

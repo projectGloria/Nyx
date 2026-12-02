@@ -17,6 +17,7 @@ pub mod paths;
 pub mod quake;
 pub mod registry;
 pub mod shellicon;
+pub mod user_path;
 
 use std::ffi::OsStr;
 use std::os::windows::ffi::OsStrExt;

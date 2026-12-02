@@ -78,6 +78,7 @@ pub struct State {
     /// replaced wholesale by every live config apply — a result the user asked for by pressing a
     /// button should not vanish on the next keystroke somewhere else in the window.
     pub menu_message: Option<String>,
+    pub path_message: Option<String>,
     pub cursor_message: Option<String>,
     pub icon_message: Option<String>,
     pub sound_message: Option<String>,
@@ -95,6 +96,7 @@ impl Default for State {
             capture_error: None,
             icons: Default::default(),
             menu_message: None,
+            path_message: None,
             cursor_message: None,
             icon_message: None,
             sound_message: None,

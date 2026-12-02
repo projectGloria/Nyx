@@ -129,6 +129,9 @@ fn main() -> eframe::Result<()> {
     if let Err(err) = win::launcher::ensure(&config.launcher) {
         log::warn!("{err}");
     }
+    if let Err(err) = win::registry::ensure_installed_on_launch() {
+        log::warn!("context menu: {err}");
+    }
     let window = config.window.clone();
 
     // Single instance, decided before anything expensive happens.

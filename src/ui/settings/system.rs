@@ -221,6 +221,9 @@ pub fn show(ui: &mut egui::Ui, state: &mut State, theme: &Theme) -> bool {
     ui.add_space(10.0);
     context_menu(ui, state, theme);
 
+    ui.add_space(10.0);
+    user_path_setting(ui, state, theme);
+
     changed
 }
 
@@ -237,6 +240,7 @@ fn context_menu(ui: &mut egui::Ui, state: &mut State, theme: &Theme) {
                 "\u{201c}Open Nyx here\u{201d} is installed",
             );
             if ui.button("Remove").clicked() {
+                registry::mark_initialized();
                 state.menu_message = Some(match registry::remove() {
                     Ok(()) => "Removed.".to_string(),
                     Err(err) => err,
@@ -245,6 +249,7 @@ fn context_menu(ui: &mut egui::Ui, state: &mut State, theme: &Theme) {
         } else {
             ui.weak("not installed");
             if ui.button("Add \u{201c}Open Nyx here\u{201d}").clicked() {
+                registry::mark_initialized();
                 state.menu_message = Some(match registry::install("Open Nyx here", &exe) {
                     Ok(()) => "Added. Right-click a folder to use it.".to_string(),
                     Err(err) => err,
@@ -271,6 +276,52 @@ fn context_menu(ui: &mut egui::Ui, state: &mut State, theme: &Theme) {
         .weak(),
     );
     if let Some(message) = &state.menu_message {
+        ui.colored_label(
+            to_color32(theme.palette[3]),
+            egui::RichText::new(message).small(),
+        );
+    }
+}
+
+/// The user's `PATH` entry. Like Explorer's menu, this is machine state and applies immediately.
+fn user_path_setting(ui: &mut egui::Ui, state: &mut State, theme: &Theme) {
+    let Some(dir) = crate::win::user_path::executable_dir() else {
+        return;
+    };
+    let installed = crate::win::user_path::is_installed(&dir);
+
+    ui.horizontal(|ui| {
+        ui.label("User PATH");
+        if installed {
+            ui.colored_label(to_color32(theme.palette[2]), "Nyx is on PATH");
+            if ui.button("Remove").clicked() {
+                state.path_message = Some(match crate::win::user_path::remove(&dir) {
+                    Ok(_) => "Removed from PATH (open a new shell to pick it up).".to_string(),
+                    Err(err) => err,
+                });
+            }
+        } else {
+            ui.weak("not on PATH");
+            if ui.button("Add Nyx to PATH").clicked() {
+                crate::win::user_path::mark_prompt_dismissed();
+                state.path_message = Some(match crate::win::user_path::add(&dir) {
+                    Ok(_) => "Added to PATH (open a new shell to pick it up).".to_string(),
+                    Err(err) => err,
+                });
+            }
+        }
+    });
+
+    ui.label(
+        egui::RichText::new(format!(
+            "Written to HKEY_CURRENT_USER\\Environment only \u{2014} lets you run `nyx` from any \
+             new shell. Points at {}.",
+            dir.display()
+        ))
+        .small()
+        .weak(),
+    );
+    if let Some(message) = &state.path_message {
         ui.colored_label(
             to_color32(theme.palette[3]),
             egui::RichText::new(message).small(),

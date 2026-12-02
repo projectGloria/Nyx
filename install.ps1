@@ -20,7 +20,10 @@
     Skip the Explorer "Open Nyx here" entry.
 
 .PARAMETER AddToPath
-    Add the install folder to the user's PATH, so `nyx` works from any shell.
+    Add the install folder to the user's PATH without prompting, so `nyx` works from any shell.
+
+.PARAMETER NoPathPrompt
+    Skip the interactive "Want to add Nyx to PATH?" prompt.
 
 .EXAMPLE
     cargo build --release
@@ -30,7 +33,8 @@
 param(
     [string] $Source,
     [switch] $NoContextMenu,
-    [switch] $AddToPath
+    [switch] $AddToPath,
+    [switch] $NoPathPrompt
 )
 
 $ErrorActionPreference = 'Stop'
@@ -101,18 +105,49 @@ if (-not $NoContextMenu) {
     } else {
         Write-Warning "  could not add the Explorer context menu (exit $($proc.ExitCode))"
     }
+} else {
+    # Respect -NoContextMenu on first launch instead of re-registering automatically.
+    $markerDir = Join-Path $env:LOCALAPPDATA 'Nyx'
+    New-Item -ItemType Directory -Force -Path $markerDir | Out-Null
+    Set-Content -Path (Join-Path $markerDir 'context-menu-initialized') -Value '1' -Encoding ascii
 }
 
 # --- PATH ------------------------------------------------------------------------------------
-if ($AddToPath) {
-    $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
-    if ($userPath -split ';' -contains $installDir) {
-        Write-Host "  already on PATH"
-    } else {
-        $new = if ([string]::IsNullOrEmpty($userPath)) { $installDir } else { "$userPath;$installDir" }
-        [Environment]::SetEnvironmentVariable('Path', $new, 'User')
-        Write-Host "  added to PATH (open a new shell to pick it up)"
+$userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
+$normalizedInstallDir = $installDir.Trim().TrimEnd('\', '/')
+$alreadyOnPath = $false
+if ($userPath) {
+    $alreadyOnPath = @($userPath -split ';' | Where-Object {
+        $_.Trim().Trim('"').TrimEnd('\', '/') -ieq $normalizedInstallDir
+    }).Count -gt 0
+}
+
+$shouldAddToPath = $false
+if ($alreadyOnPath) {
+    Write-Host "  already on PATH"
+} elseif ($AddToPath) {
+    $shouldAddToPath = $true
+} elseif (-not $NoPathPrompt) {
+    $interactive = [Environment]::UserInteractive -and -not [Console]::IsInputRedirected
+    if ($interactive) {
+        Write-Host ""
+        $reply = Read-Host "Want to add Nyx to PATH? [Y/n]"
+        if ([string]::IsNullOrWhiteSpace($reply) -or $reply -match '^(?i)y(es)?$') {
+            $shouldAddToPath = $true
+        } else {
+            # Remember the choice so Nyx does not ask the same question again on first launch.
+            $markerDir = Join-Path $env:LOCALAPPDATA 'Nyx'
+            New-Item -ItemType Directory -Force -Path $markerDir | Out-Null
+            Set-Content -Path (Join-Path $markerDir 'path-prompt-dismissed') -Value '1' -Encoding ascii
+        }
     }
+}
+
+if ($shouldAddToPath) {
+    $trimmed = if ($userPath) { $userPath.TrimEnd(';') } else { '' }
+    $new = if ([string]::IsNullOrEmpty($trimmed)) { $installDir } else { "$trimmed;$installDir" }
+    [Environment]::SetEnvironmentVariable('Path', $new, 'User')
+    Write-Host "  added to PATH (open a new shell to pick it up)"
 }
 
 Write-Host ""

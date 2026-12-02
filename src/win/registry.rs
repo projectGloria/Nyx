@@ -113,6 +113,72 @@ fn installed_at(exe: &Path, paths: &[String]) -> bool {
     read_string(&format!("{path}\\command")).is_some_and(|current| current == command_for(exe))
 }
 
+/// Whether *any* `"Open Nyx here"` entry is registered, even if it points at an older path.
+pub fn installed_any() -> bool {
+    installed_any_at(&key_paths())
+}
+
+fn installed_any_at(paths: &[String]) -> bool {
+    let Some(path) = paths.first() else { return false };
+    read_string(&format!("{path}\\command")).is_some()
+}
+
+/// Machine-local marker recording that Nyx has already run its first-launch context-menu check.
+///
+/// Stored under `%LOCALAPPDATA%\Nyx` rather than `config.toml` because Explorer registration is
+/// machine state, not roaming configuration. Once written, explicitly removing the menu entry in
+/// Settings (or passing `-NoContextMenu` to `install.ps1`) is respected on future launches.
+pub fn marker_path() -> PathBuf {
+    crate::config::paths::data_dir().join("context-menu-initialized")
+}
+
+pub fn is_initialized() -> bool {
+    marker_path().exists()
+}
+
+pub fn mark_initialized() {
+    let path = marker_path();
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let _ = std::fs::write(path, b"1\n");
+}
+
+/// Pure decision for whether Nyx should automatically register (or refresh) `"Open Nyx here"` on
+/// startup.
+pub fn should_auto_install(
+    exe: &Path,
+    initialized: bool,
+    installed_for_exe: bool,
+    installed_any: bool,
+) -> bool {
+    if crate::win::user_path::is_cargo_build_exe(exe) || installed_for_exe {
+        return false;
+    }
+    !initialized || installed_any
+}
+
+/// Ensure `"Open Nyx here"` is registered on first launch of an installed `Nyx.exe`, and keep an
+/// existing registration pointed at the current executable if Nyx moved.
+pub fn ensure_installed_on_launch() -> Result<(), String> {
+    let Ok(exe) = std::env::current_exe() else {
+        return Ok(());
+    };
+    if crate::win::user_path::is_cargo_build_exe(&exe) {
+        return Ok(());
+    }
+    let initialized = is_initialized();
+    let for_exe = installed_for(&exe);
+    let any = for_exe || installed_any();
+    if should_auto_install(&exe, initialized, for_exe, any) {
+        install("Open Nyx here", &exe)?;
+    }
+    if !initialized {
+        mark_initialized();
+    }
+    Ok(())
+}
+
 pub(super) fn create(path: &str) -> Result<HKEY, String> {
     let wide_path = wide(path);
     let mut key: HKEY = ptr::null_mut();
@@ -249,11 +315,33 @@ mod tests {
         let _cleanup = Cleanup(root);
         let exe = PathBuf::from(r"C:\nyx-test-does-not-exist\nyx.exe");
         assert!(!installed_at(&exe, &paths));
+        assert!(!installed_any_at(&paths));
         install_at("Open Nyx here (test)", &exe, &paths).expect("HKCU is writable without elevation");
         assert!(installed_at(&exe, &paths));
+        assert!(installed_any_at(&paths));
         assert!(!installed_at(Path::new(r"C:\elsewhere\nyx.exe"), &paths));
         remove_at(&paths).expect("removing what we just wrote");
         assert!(!installed_at(&exe, &paths));
+        assert!(!installed_any_at(&paths));
         remove_at(&paths).expect("removing nothing is not an error");
+    }
+
+    #[test]
+    fn auto_install_runs_on_first_launch_and_respects_removal() {
+        let installed = Path::new(r"C:\Users\you\AppData\Local\Programs\Nyx\Nyx.exe");
+        let cargo_exe = Path::new(r"C:\Users\you\Nyx\target\debug\Nyx.exe");
+
+        // First launch of an installed binary: register automatically.
+        assert!(should_auto_install(installed, false, false, false));
+        // Already registered for this exact executable: no-op.
+        assert!(!should_auto_install(installed, false, true, true));
+        assert!(!should_auto_install(installed, true, true, true));
+        // Explicitly removed after initialization: do not re-add.
+        assert!(!should_auto_install(installed, true, false, false));
+        // Still registered, but pointing at an older path: refresh to the new executable.
+        assert!(should_auto_install(installed, true, false, true));
+        // Cargo build outputs never touch Explorer's context menu automatically.
+        assert!(!should_auto_install(cargo_exe, false, false, false));
+        assert!(!should_auto_install(cargo_exe, true, false, true));
     }
 }

@@ -550,6 +550,87 @@ impl NyxApp {
         }
         buttons
     }
+    pub(super) fn draw_path_prompt(&mut self, ui: &egui::Ui) {
+        let Some(dir) = self.path_prompt.clone() else {
+            self.path_prompt_rect = None;
+            return;
+        };
+
+        let mut accept = false;
+        let mut dismiss = false;
+        let bg = visuals::to_color32(self.theme.surface);
+        let fg = visuals::to_color32(self.theme.fg);
+        let accent = visuals::to_color32(self.theme.accent);
+        let accent_text = visuals::to_color32(self.theme.bg);
+
+        let area = egui::Area::new(egui::Id::new("nyx.path_prompt"))
+            .anchor(egui::Align2::RIGHT_BOTTOM, egui::vec2(-14.0, -44.0))
+            .order(egui::Order::Foreground)
+            .show(ui.ctx(), |ui| {
+                egui::Frame::new()
+                    .fill(bg)
+                    .stroke(egui::Stroke::new(1.0, accent))
+                    .corner_radius(6.0)
+                    .inner_margin(egui::Margin::symmetric(14, 10))
+                    .show(ui, |ui| {
+                        ui.vertical(|ui| {
+                            ui.label(
+                                egui::RichText::new("Want to add Nyx to PATH?")
+                                    .strong()
+                                    .color(fg),
+                            );
+                            ui.label(
+                                egui::RichText::new("Lets you run `nyx` from any shell.")
+                                    .small()
+                                    .weak(),
+                            )
+                            .on_hover_text(dir.display().to_string());
+                            ui.add_space(6.0);
+                            ui.horizontal(|ui| {
+                                let yes = ui
+                                    .add(
+                                        egui::Button::new(
+                                            egui::RichText::new("Add to PATH")
+                                                .strong()
+                                                .color(accent_text),
+                                        )
+                                        .fill(accent),
+                                    )
+                                    .on_hover_cursor(egui::CursorIcon::PointingHand);
+                                if yes.clicked() {
+                                    accept = true;
+                                }
+                                let no = ui
+                                    .add(egui::Button::new(
+                                        egui::RichText::new("Not now").color(fg),
+                                    ))
+                                    .on_hover_cursor(egui::CursorIcon::PointingHand);
+                                if no.clicked() {
+                                    dismiss = true;
+                                }
+                            });
+                        });
+                    });
+            });
+
+        self.path_prompt_rect = Some(area.response.rect);
+
+        if accept {
+            crate::win::user_path::mark_prompt_dismissed();
+            self.path_prompt = None;
+            self.path_prompt_rect = None;
+            match crate::win::user_path::add(&dir) {
+                Ok(true) => self.toast("Added Nyx to PATH (open a new shell to pick it up)"),
+                Ok(false) => self.toast("Nyx is already on PATH"),
+                Err(err) => self.toast(format!("Could not add Nyx to PATH: {err}")),
+            }
+        } else if dismiss {
+            crate::win::user_path::mark_prompt_dismissed();
+            self.path_prompt = None;
+            self.path_prompt_rect = None;
+        }
+    }
+
     pub(super) fn perf_overlay(&mut self, ui: &egui::Ui) {
         let Some(perf) = &mut self.perf else { return };
 
